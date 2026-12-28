@@ -1,9 +1,22 @@
 const LOCATIONIQ_KEY = process.env.LOCATIONIQ_KEY;
 
-// ── In-Memory Cache to minimize API calls ──
+// ── In-Memory Cache to minimize API calls (bounded to prevent memory growth) ──
+const MAX_CACHE_ENTRIES = 500;
 const geocodeCache = new Map<string, { lat: number; lng: number; display_name: string } | null>();
 const reverseCache = new Map<string, any>();
 const autocompleteCache = new Map<string, any[]>();
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V) {
+  if (cache.has(key)) {
+    cache.delete(key);
+  } else if (cache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
+  cache.set(key, value);
+}
 
 // ── Throttling Queue to prevent concurrent rate limits ──
 class RequestQueue {
@@ -33,7 +46,7 @@ async function fetchWithRetry(url: string, retries = 3, baseDelay = 800): Promis
   let delay = baseDelay;
   for (let i = 0; i < retries; i++) {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
       
       if (res.status === 429) {
         console.warn(`[LocationIQ API] Rate limited (429). Retrying in ${delay}ms... (Attempt ${i + 1}/${retries})`);
@@ -78,7 +91,7 @@ export async function autocomplete(query: string) {
       )
     );
     const result = Array.isArray(data) ? data : [];
-    autocompleteCache.set(cacheKey, result);
+    setBoundedCache(autocompleteCache, cacheKey, result);
     return result;
   } catch (error) {
     console.error("LocationIQ Autocomplete Error:", error);
@@ -100,7 +113,7 @@ export async function reverseGeocode(lat: number, lng: number) {
         `https://us1.locationiq.com/v1/reverse?key=${LOCATIONIQ_KEY}&lat=${lat}&lon=${lng}&format=json`
       )
     );
-    reverseCache.set(cacheKey, data);
+    setBoundedCache(reverseCache, cacheKey, data);
     return data;
   } catch (error) {
     console.error("LocationIQ Reverse Geocode Error:", error);
@@ -137,7 +150,7 @@ export async function forwardGeocode(query: string, biasDestination?: string) {
         lng: parseFloat(data[0].lon),
         display_name: data[0].display_name,
       };
-      geocodeCache.set(cacheKey, coords);
+      setBoundedCache(geocodeCache, cacheKey, coords);
       return coords;
     }
 
@@ -182,7 +195,7 @@ async function getBiasFallback(biasDestination: string, cacheKey: string) {
           lng: parseFloat(data[0].lon),
           display_name: data[0].display_name,
         };
-        geocodeCache.set(destCacheKey, destCoords);
+        setBoundedCache(geocodeCache, destCacheKey, destCoords);
       } else {
         destCoords = null;
       }
@@ -201,7 +214,7 @@ async function getBiasFallback(biasDestination: string, cacheKey: string) {
       display_name: `${destCoords.display_name} (Estimated Area)`,
     };
     // Cache the specific query's fallback to prevent repeating this fallback process
-    geocodeCache.set(cacheKey, jitteredResult);
+    setBoundedCache(geocodeCache, cacheKey, jitteredResult);
     return jitteredResult;
   }
 

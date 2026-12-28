@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from "react"
 import { useParams, useRouter } from "next/navigation"
+import Link from "next/link"
 import { createClient } from "@/lib/supabase/client"
 import { useUserStore } from "@/store/userStore"
 import { toast } from "sonner"
@@ -319,7 +320,7 @@ export default function PlanDetailPage() {
       />
     )
 
-  const days = Array.from(new Set(sortedItems.map((i) => i.day_number))).sort()
+  const days = Array.from(new Set(sortedItems.map((i) => i.day_number))).sort((a, b) => a - b)
   const currentMember = members.find((m) => m.user?.id === profile?.id)
   const isAdmin = currentMember?.role === "admin" || plan.created_by === profile?.id
 
@@ -349,18 +350,18 @@ export default function PlanDetailPage() {
         >
           📅 Itinerary
         </a>
-        <a
+        <Link
           href={`/plans/${planId}/expenses`}
           className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
         >
           💰 Expenses
-        </a>
-        <a
+        </Link>
+        <Link
           href={`/plans/${planId}/memories`}
           className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition"
         >
           📸 Memories
-        </a>
+        </Link>
         <button
           onClick={() => setIsChatOpen(true)}
           className="shrink-0 text-xs font-semibold px-3 py-1.5 rounded-full bg-[#16795A]/10 text-[#16795A] dark:bg-[#16795A]/20 dark:text-[#34d399] hover:bg-[#16795A]/20 transition"
@@ -409,7 +410,9 @@ export default function PlanDetailPage() {
               setSelectedDayForAdd(dayNum)
               setIsAddDialogOpen(true)
             }}
-            onAIReplan={() => setIsChatOpen(true)}
+            onAIReplan={(dayNum) => {
+              router.push(`/plans/${planId}/chat?prompt=${encodeURIComponent(`Replan Day ${dayNum}`)}`)
+            }}
           />
 
           <TransitPanel

@@ -59,7 +59,7 @@ export function PlansGrid({ plans }: PlansGridProps) {
       navigator.clipboard.writeText(url)
       toast.success("Public link copied to clipboard!")
     } else {
-      toast.error("This plan doesn&apos;t have a share link yet.")
+      toast.error("This plan doesn't have a share link yet.")
     }
   }
 

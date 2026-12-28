@@ -55,9 +55,13 @@ export function safeJsonParse(text: string): any {
   } catch (err) {
     console.warn("[JSON Parser] Standard JSON.parse failed. Attempting advanced cleanup...", err);
 
-    // ── Advanced Cleanup 1: Repair escaped quotes ──
+    // ── Advanced Cleanup 1: Normalize literal newlines inside JSON strings and trailing junk ──
     try {
-      const repaired = cleanText.replace(/\\"/g, '"');
+      const repaired = cleanText
+        .replace(/[\u0000-\u0019]+/g, (ch) =>
+          ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : ''
+        )
+        .replace(/,\s*([}\]])/g, '$1');
       return JSON.parse(repaired);
     } catch {
       // ── Advanced Cleanup 2: Resilient Regex Extraction Fallback ──

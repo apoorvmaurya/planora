@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { createClient as createAdminClient } from "@supabase/supabase-js"
 import { createClient } from "@/lib/supabase/server"
 import { generateObject } from 'ai'
 import { getCoordinatesForLocation } from "@/lib/locationiq/geocode"
@@ -6,7 +7,31 @@ import { reorderDayItems } from "@/lib/itinerary/sort"
 import { z } from 'zod'
 import { getPlanAccess } from "@/lib/security/access"
 import { AI_MODELS } from "@/lib/ai/models"
-import { voteSchema } from "@/lib/validations/api"
+import { parseJsonBody, voteSchema } from "@/lib/validations/api"
+
+function getAdminClient() {
+  return createAdminClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { auth: { autoRefreshToken: false, persistSession: false } }
+  )
+}
+
+function buildHistorySnapshot(item: Record<string, any>) {
+  return {
+    title: item.title,
+    description: item.description,
+    time_of_day: item.time_of_day,
+    location_name: item.location_name,
+    lat: item.lat,
+    lng: item.lng,
+    category: item.category,
+    duration_minutes: item.duration_minutes,
+    estimated_cost: item.estimated_cost,
+    saved_at: new Date().toISOString(),
+    saved_by: 'vote_tie_breaker',
+  }
+}
 
 export async function POST(req: Request, { params }: { params: Promise<{ planId: string }> }) {
   const { planId } = await params
@@ -18,27 +43,57 @@ export async function POST(req: Request, { params }: { params: Promise<{ planId:
   if (!plan) return NextResponse.json({ error: "Plan not found" }, { status: 404 })
   if (!isAuthorized) return NextResponse.json({ error: "Access denied" }, { status: 403 })
 
-  const body = await req.json()
-  const parsed = voteSchema.safeParse(body)
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+  const parsed = voteSchema.safeParse(jsonResult.data)
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid vote input" }, { status: 400 })
   }
   const { item_id, vote } = parsed.data
 
+  // Verify the target item belongs to this plan (prevents cross-plan IDOR)
+  const { data: targetItem } = await supabase
+    .from('itinerary_items')
+    .select('id, plan_id')
+    .eq('id', item_id)
+    .eq('plan_id', planId)
+    .single()
+
+  if (!targetItem) {
+    return NextResponse.json({ error: "Item not found" }, { status: 404 })
+  }
+
   const { data: existingVote } = await supabase
     .from('member_votes')
     .select('id, vote')
     .eq('item_id', item_id)
+    .eq('plan_id', planId)
     .eq('user_id', user.id)
-    .single()
+    .maybeSingle()
 
   if (existingVote) {
     if (existingVote.vote === vote) {
-      const { error } = await supabase.from('member_votes').delete().eq('id', existingVote.id)
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+      const { error } = await supabase
+        .from('member_votes')
+        .delete()
+        .eq('id', existingVote.id)
+        .eq('plan_id', planId)
+      if (error) {
+        console.error("Delete vote error:", error)
+        return NextResponse.json({ error: "Failed to remove vote" }, { status: 500 })
+      }
     } else {
-      const { error } = await supabase.from('member_votes').update({ vote }).eq('id', existingVote.id)
-      if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+      const { error } = await supabase
+        .from('member_votes')
+        .update({ vote })
+        .eq('id', existingVote.id)
+        .eq('plan_id', planId)
+      if (error) {
+        console.error("Update vote error:", error)
+        return NextResponse.json({ error: "Failed to update vote" }, { status: 500 })
+      }
     }
   } else {
     const { error } = await supabase.from('member_votes').insert({
@@ -47,26 +102,47 @@ export async function POST(req: Request, { params }: { params: Promise<{ planId:
       user_id: user.id,
       vote
     })
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+    if (error) {
+      console.error("Insert vote error:", error)
+      return NextResponse.json({ error: "Failed to record vote" }, { status: 500 })
+    }
   }
 
-  // Check for election / auto tie-breaker
-  if (plan) {
-    const { data: existingItems } = await supabase
-      .from('itinerary_items')
-      .select('title, location_name')
+  // Check for election / auto tie-breaker (only for group plans)
+  if (plan.group_id) {
+    const { count: memberCount } = await supabase
+      .from('group_members')
+      .select('*', { count: 'exact', head: true })
+      .eq('group_id', plan.group_id)
+
+    const { data: allVotes } = await supabase
+      .from('member_votes')
+      .select('vote')
+      .eq('item_id', item_id)
       .eq('plan_id', planId)
 
-    const forbidList = existingItems?.map((i: any) => `- "${i.title}" at ${i.location_name}`).join('\n') || "None"
+    if (memberCount && memberCount > 0 && allVotes && allVotes.length >= memberCount) {
+      // Authorization & plan ownership already verified above; use service-role client
+      // for cross-user official promotion/update/delete and vote cleanup blocked by RLS for non-admins.
+      const adminSupabase = getAdminClient()
 
-    const { count: memberCount } = await supabase.from('group_members').select('*', { count: 'exact', head: true }).eq('group_id', plan.group_id)
-    const { data: allVotes } = await supabase.from('member_votes').select('vote').eq('item_id', item_id)
-    
-    if (memberCount && allVotes && allVotes.length === memberCount && memberCount > 0) {
+      const { data: existingItems } = await adminSupabase
+        .from('itinerary_items')
+        .select('title, location_name')
+        .eq('plan_id', planId)
+
+      const forbidList = existingItems?.map((i: any) => `- "${i.title}" at ${i.location_name}`).join('\n') || "None"
+
       const upvotes = allVotes.filter(v => v.vote === 'up').length
       const downvotes = allVotes.filter(v => v.vote === 'down').length
-      
-      const { data: item } = await supabase.from('itinerary_items').select('*').eq('id', item_id).single()
+
+      const { data: item } = await adminSupabase
+        .from('itinerary_items')
+        .select('*')
+        .eq('id', item_id)
+        .eq('plan_id', planId)
+        .single()
+
       if (item) {
         const isSuggestion = item.suggestion_status === 'suggestion'
 
@@ -75,27 +151,66 @@ export async function POST(req: Request, { params }: { params: Promise<{ planId:
             // Suggestion wins! Promote to official itinerary
             if (item.is_delete_suggestion) {
               if (item.parent_item_id) {
-                await supabase.from('itinerary_items').delete().eq('id', item.parent_item_id)
+                await adminSupabase
+                  .from('itinerary_items')
+                  .delete()
+                  .eq('id', item.parent_item_id)
+                  .eq('plan_id', planId)
               }
-              await supabase.from('itinerary_items').delete().eq('id', item.id)
+              await adminSupabase
+                .from('itinerary_items')
+                .delete()
+                .eq('id', item.id)
+                .eq('plan_id', planId)
             } else if (item.parent_item_id) {
-              await supabase.from('itinerary_items').delete().eq('id', item.parent_item_id)
-              await supabase.from('itinerary_items').update({
-                suggestion_status: 'approved',
-                parent_item_id: null,
-                title: item.title.replace('[Tie-Breaker]', '').replace('[Delete Proposal]', '').trim()
-              }).eq('id', item.id)
+              // Unlink & promote winning suggestion BEFORE deleting parent (ON DELETE CASCADE)
+              const { error: promoteErr } = await adminSupabase
+                .from('itinerary_items')
+                .update({
+                  suggestion_status: 'approved',
+                  parent_item_id: null,
+                  title: String(item.title || '')
+                    .replace('[Tie-Breaker]', '')
+                    .replace('[Delete Proposal]', '')
+                    .trim()
+                })
+                .eq('id', item.id)
+                .eq('plan_id', planId)
+
+              if (!promoteErr) {
+                await adminSupabase
+                  .from('itinerary_items')
+                  .delete()
+                  .eq('id', item.parent_item_id)
+                  .eq('plan_id', planId)
+              } else {
+                console.error("Failed to promote winning suggestion:", promoteErr)
+              }
             } else {
-              await supabase.from('itinerary_items').update({
-                suggestion_status: 'approved'
-              }).eq('id', item.id)
+              await adminSupabase
+                .from('itinerary_items')
+                .update({ suggestion_status: 'approved' })
+                .eq('id', item.id)
+                .eq('plan_id', planId)
             }
             // Clear votes
-            await supabase.from('member_votes').delete().eq('item_id', item_id)
+            await adminSupabase
+              .from('member_votes')
+              .delete()
+              .eq('item_id', item_id)
+              .eq('plan_id', planId)
           } else if (downvotes > upvotes) {
             // Suggestion loses! Reject and delete suggestion
-            await supabase.from('itinerary_items').delete().eq('id', item.id)
-            await supabase.from('member_votes').delete().eq('item_id', item_id)
+            await adminSupabase
+              .from('itinerary_items')
+              .delete()
+              .eq('id', item.id)
+              .eq('plan_id', planId)
+            await adminSupabase
+              .from('member_votes')
+              .delete()
+              .eq('item_id', item_id)
+              .eq('plan_id', planId)
           } else {
             // We have a tie! Run AI tie-breaker
             try {
@@ -132,23 +247,30 @@ Please generate an alternative suggested item that is completely different and d
               })
 
               const { lat, lng } = await getCoordinatesForLocation(newItemData.location_name, plan?.destination_name)
+              const prevHistory = Array.isArray(item.history) ? item.history : []
 
-              await supabase
+              await adminSupabase
                 .from('itinerary_items')
                 .update({
                   title: `[Tie-Breaker] ${newItemData.title}`,
                   description: newItemData.description,
                   location_name: newItemData.location_name,
-                  lat: lat,
-                  lng: lng,
+                  lat,
+                  lng,
                   category: newItemData.category,
                   duration_minutes: newItemData.duration_minutes,
-                  estimated_cost: newItemData.estimated_cost
+                  estimated_cost: newItemData.estimated_cost,
+                  history: [...prevHistory, buildHistorySnapshot(item)],
                 })
                 .eq('id', item_id)
+                .eq('plan_id', planId)
 
               // Reset votes
-              await supabase.from('member_votes').delete().eq('item_id', item_id)
+              await adminSupabase
+                .from('member_votes')
+                .delete()
+                .eq('item_id', item_id)
+                .eq('plan_id', planId)
             } catch (e) {
               console.error("Auto tie-breaker error on suggestion:", e)
             }
@@ -157,11 +279,23 @@ Please generate an alternative suggested item that is completely different and d
           // Voted on official/approved item
           if (downvotes > upvotes) {
             // Rejected! Remove official item from itinerary
-            await supabase.from('itinerary_items').delete().eq('id', item.id)
-            await supabase.from('member_votes').delete().eq('item_id', item_id)
+            await adminSupabase
+              .from('itinerary_items')
+              .delete()
+              .eq('id', item.id)
+              .eq('plan_id', planId)
+            await adminSupabase
+              .from('member_votes')
+              .delete()
+              .eq('item_id', item_id)
+              .eq('plan_id', planId)
           } else if (upvotes > downvotes) {
             // Approved! Keep item and clear votes
-            await supabase.from('member_votes').delete().eq('item_id', item_id)
+            await adminSupabase
+              .from('member_votes')
+              .delete()
+              .eq('item_id', item_id)
+              .eq('plan_id', planId)
           } else {
             // We have a tie! Run AI tie-breaker to replace official item
             try {
@@ -198,30 +332,37 @@ Please generate an alternative item that is completely different and distinct fr
               })
 
               const { lat, lng } = await getCoordinatesForLocation(newItemData.location_name, plan?.destination_name)
+              const prevHistory = Array.isArray(item.history) ? item.history : []
 
-              await supabase
+              await adminSupabase
                 .from('itinerary_items')
                 .update({
                   title: `[Tie-Breaker] ${newItemData.title}`,
                   description: newItemData.description,
                   location_name: newItemData.location_name,
-                  lat: lat,
-                  lng: lng,
+                  lat,
+                  lng,
                   category: newItemData.category,
                   duration_minutes: newItemData.duration_minutes,
-                  estimated_cost: newItemData.estimated_cost
+                  estimated_cost: newItemData.estimated_cost,
+                  history: [...prevHistory, buildHistorySnapshot(item)],
                 })
                 .eq('id', item_id)
+                .eq('plan_id', planId)
 
               // Reset votes
-              await supabase.from('member_votes').delete().eq('item_id', item_id)
+              await adminSupabase
+                .from('member_votes')
+                .delete()
+                .eq('item_id', item_id)
+                .eq('plan_id', planId)
             } catch (e) {
               console.error("Auto tie-breaker error on official item:", e)
             }
           }
         }
         // Automatically sort all items for this day chronologically and logically
-        await reorderDayItems(supabase, planId, item.day_number)
+        await reorderDayItems(adminSupabase, planId, item.day_number)
       }
     }
   }

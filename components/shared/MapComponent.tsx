@@ -2,8 +2,17 @@
  
 import React, { useEffect, useRef } from "react"
 import L from "leaflet"
-import { AlertCircle, MapPin, Sparkles } from "lucide-react"
+import { MapPin } from "lucide-react"
 import { useTheme } from "next-themes"
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
  
 // Re-wire default Leaflet marker assets to avoid Next.js module path bundling bugs
 delete (L.Icon.Default.prototype as any)._getIconUrl
@@ -130,9 +139,18 @@ export function MapComponent({ items, planDestination }: MapComponentProps) {
       // Add custom numbered marker
       const markerColor = dayColors[(day - 1) % dayColors.length]
       
+      const safeDay = Number.isFinite(Number(day)) ? Number(day) : 1
+      const safeTimeOfDay = String(item.time_of_day ?? "")
+      const timeInitial = safeTimeOfDay.substring(0, 1)
+      const safeTitle = escapeHtml(item.title)
+      const safeDescription = escapeHtml(item.description || "")
+      const safeLocationName = escapeHtml(item.location_name || "")
+      const safeTimeLabel = escapeHtml(safeTimeOfDay)
+      const encodedLocation = encodeURIComponent(String(item.location_name || ""))
+
       const customMarkerHtml = `
         <div class="relative flex items-center justify-center w-8 h-8 rounded-full border-2 border-white shadow-md text-white font-black text-xs cursor-pointer hover:scale-110 transition-transform duration-200" style="background-color: ${markerColor};">
-          ${day}.${item.time_of_day.substring(0, 1)}
+          ${safeDay}.${escapeHtml(timeInitial)}
         </div>
       `
       
@@ -147,15 +165,15 @@ export function MapComponent({ items, planDestination }: MapComponentProps) {
         .bindPopup(`
           <div class="p-2.5 space-y-1.5 max-w-[220px]">
             <div class="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-              <span class="px-2 py-0.5 rounded-full text-white" style="background-color: ${markerColor}">Day ${day}</span>
-              <span>${item.time_of_day}</span>
+              <span class="px-2 py-0.5 rounded-full text-white" style="background-color: ${markerColor}">Day ${safeDay}</span>
+              <span>${safeTimeLabel}</span>
             </div>
-            <h4 class="font-extrabold text-sm text-slate-900 dark:text-white mt-1">${item.title}</h4>
-            <p class="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">${item.description || ""}</p>
+            <h4 class="font-extrabold text-sm text-slate-900 dark:text-white mt-1">${safeTitle}</h4>
+            <p class="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">${safeDescription}</p>
             <div class="flex items-center justify-between gap-1 text-[10px] font-semibold text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800">
-              <span class="inline-block truncate">📍 ${item.location_name}</span>
+              <span class="inline-block truncate">📍 ${safeLocationName}</span>
               <a 
-                href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(item.location_name)}"
+                href="https://www.google.com/maps/search/?api=1&query=${encodedLocation}"
                 target="_blank"
                 rel="noopener noreferrer"
                 class="text-indigo-500 hover:text-indigo-600 font-extrabold ml-2 flex items-center gap-0.5 shrink-0"
@@ -210,17 +228,6 @@ export function MapComponent({ items, planDestination }: MapComponentProps) {
     <div className="relative w-full h-[500px] rounded-[2rem] overflow-hidden border border-slate-100 dark:border-slate-800 shadow-md">
       {/* Absolute Leaflet Map */}
       <div ref={mapContainerRef} className="w-full h-full z-10" />
- 
-      {/* Premium Visual Layout Header Indicator */}
-      <div className="absolute top-4 left-4 right-4 z-[1000] flex flex-col gap-2 pointer-events-none">
-        <div className="flex items-center gap-2.5 bg-slate-900/90 backdrop-blur-md px-4 py-2.5 rounded-full border border-slate-800 text-white shadow-xl max-w-lg self-center pointer-events-auto transition-all duration-300">
-          <Sparkles className="w-4 h-4 text-[#16795A] shrink-0 animate-pulse" />
-          <p className="text-xs font-semibold leading-snug">
-            <span className="text-[#16795A] font-black uppercase mr-1">✨ Premium Preview:</span>
-            Map routing is in early preview and will soon be exclusive to Pro plans.
-          </p>
-        </div>
-      </div>
  
       {/* Empty State Overlay */}
       {geocodedItems.length === 0 && (

@@ -31,21 +31,35 @@ export function PlaBot() {
     "Can I use it for solo trips?"
   ]
 
+  const makeId = (prefix: string) =>
+    `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
   const executeSend = async (
     textToSend: string,
-    history: ChatMessage[],
-    isRetry = false
+    history: ChatMessage[]
   ): Promise<boolean> => {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 25000)
+    const assistantId = makeId("bot")
+    let bubbleSeeded = false
+    let assistantMsg = ""
 
     try {
-      const payloadMessages = history.map(m => ({ role: m.role, content: m.content }))
+      const payloadMessages = history
+        .filter(m => !m.isError && m.content.trim().length > 0)
+        .map(m => ({ role: m.role, content: m.content }))
+
+      if (payloadMessages.length === 0) {
+        throw new Error("Please enter a message for PlaBot.")
+      }
 
       const res = await fetch(`/api/plabot`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: payloadMessages }),
+        body: JSON.stringify({
+          context: "landing",
+          messages: payloadMessages,
+        }),
         signal: controller.signal,
       })
 
@@ -67,10 +81,9 @@ export function PlaBot() {
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
-      let assistantMsg = ""
 
       // Seed assistant message placeholder
-      const assistantId = "bot-" + Date.now()
+      bubbleSeeded = true
       setMessages(prev => [
         ...prev,
         { id: assistantId, role: "assistant", content: "" }
@@ -93,37 +106,37 @@ export function PlaBot() {
       }
 
       return true
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeoutId)
       console.warn("PlaBot fetch/stream error:", err)
 
-      // If this was first attempt and failed with a transient error, attempt 1 auto-retry
-      if (!isRetry && (err.name === "AbortError" || err.message?.includes("stream") || err.message?.includes("fetch"))) {
-        return executeSend(textToSend, history, true)
-      }
-
-      const isTimeout = err.name === "AbortError"
+      const errorObj = err instanceof Error ? err : new Error(String(err))
+      const isTimeout = errorObj.name === "AbortError"
       const friendlyMessage = isTimeout
         ? "I took a little too long thinking that through! Tap Retry and I'll try again."
-        : (err.message && !err.message.includes("Object") && !err.message.includes("Unexpected")
-            ? err.message
-            : "Oops! I hit a momentary hiccup while fetching that answer. Tap Retry and I'll jump right back in!")
+        : assistantMsg.trim()
+          ? "The connection dropped before I finished replying. Tap Retry to ask again."
+          : (errorObj.message && !errorObj.message.includes("Object") && !errorObj.message.includes("Unexpected")
+              ? errorObj.message
+              : "Oops! I hit a momentary hiccup while fetching that answer. Tap Retry and I'll jump right back in!")
 
       setMessages(prev => {
-        // If an empty assistant bubble is already appended at the end, replace it
-        const last = prev[prev.length - 1]
-        if (last && last.role === "assistant" && !last.content.trim()) {
-          return prev.map((m, idx) =>
-            idx === prev.length - 1
-              ? { ...m, content: friendlyMessage, isError: true, failedPrompt: textToSend }
+        if (bubbleSeeded && prev.some(m => m.id === assistantId)) {
+          return prev.map(m =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  content: friendlyMessage,
+                  isError: true,
+                  failedPrompt: textToSend,
+                }
               : m
           )
         }
-        // Otherwise append as a new error message
         return [
           ...prev,
           {
-            id: "err-" + Date.now(),
+            id: makeId("err"),
             role: "assistant",
             content: friendlyMessage,
             isError: true,
@@ -141,14 +154,14 @@ export function PlaBot() {
     const text = (customInput || input).trim()
     if (!text || isLoading) return
 
-    const userMsg: ChatMessage = { id: "user-" + Date.now(), role: "user", content: text }
+    const userMsg: ChatMessage = { id: makeId("user"), role: "user", content: text }
     const updatedMessages = [...messages, userMsg]
     setMessages(updatedMessages)
     if (!customInput) setInput("")
     setIsLoading(true)
 
     try {
-      await executeSend(text, updatedMessages, false)
+      await executeSend(text, updatedMessages)
     } finally {
       setIsLoading(false)
     }
@@ -159,9 +172,22 @@ export function PlaBot() {
     const textToRetry = failedPrompt || messages.filter(m => m.role === "user").slice(-1)[0]?.content
     if (!textToRetry) return
 
-    // Clean up trailing error assistant bubbles before retrying
-    setMessages(prev => prev.filter(m => !(m.isError && m.failedPrompt === textToRetry)))
-    await handleSubmit(undefined, textToRetry)
+    // Remove the trailing error bubble while keeping the existing user message intact
+    const cleaned = messages.filter(m => !(m.isError && m.failedPrompt === textToRetry))
+    const lastMsg = cleaned[cleaned.length - 1]
+    const historyToSend =
+      lastMsg?.role === "user" && lastMsg.content === textToRetry
+        ? cleaned
+        : [...cleaned, { id: makeId("user"), role: "user" as const, content: textToRetry }]
+
+    setMessages(historyToSend)
+    setIsLoading(true)
+
+    try {
+      await executeSend(textToRetry, historyToSend)
+    } finally {
+      setIsLoading(false)
+    }
   }
 
   useEffect(() => {

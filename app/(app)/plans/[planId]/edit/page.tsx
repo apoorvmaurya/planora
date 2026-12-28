@@ -168,15 +168,22 @@ export default function EditPlanPage() {
         }
       })
 
+      const parsedBudget = parseFloat(budget)
+      const normalizedBudget = Number.isFinite(parsedBudget)
+        ? parsedBudget
+        : typeof plan?.budget_total === "number"
+          ? plan.budget_total
+          : undefined
+
       const res = await fetch(`/api/plans/${planId}/merge`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: isAdmin ? object.title : undefined,
-          start_date: startDate,
-          end_date: endDate,
-          budget_total: parseFloat(budget) || plan.budget_total,
-          currency,
+          title: isAdmin && object.title?.trim() ? object.title.trim() : undefined,
+          start_date: startDate || undefined,
+          end_date: endDate || undefined,
+          budget_total: normalizedBudget,
+          currency: currency ? currency.trim().slice(0, 3).toUpperCase() : undefined,
           keep_items: itemsToKeep.map(i => i.id),
           new_items: newItemsToAdd,
           is_admin: isAdmin
@@ -215,10 +222,20 @@ export default function EditPlanPage() {
   }
 
   const handleDelete = async () => {
+    if (!isAdmin) {
+      toast.error("Only plan admins can delete this draft.")
+      return
+    }
     setIsDeleting(true)
-    await supabase.from('plans').delete().eq('id', planId)
-    toast.success("Draft deleted")
-    router.push('/plans')
+    try {
+      const { error } = await supabase.from('plans').delete().eq('id', planId)
+      if (error) throw error
+      toast.success("Draft deleted")
+      router.push('/plans')
+    } catch (err: any) {
+      toast.error(err.message || "Failed to delete draft")
+      setIsDeleting(false)
+    }
   }
 
   if (isLoadingPlan) return <EditPlanSkeleton />

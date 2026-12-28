@@ -21,6 +21,8 @@ export type Settlement = {
 };
 
 export function calculateRawSplits(expenses: Expense[], members: Member[]): Settlement[] {
+  if (members.length === 0) return [];
+
   // balances[A][B] means A owes B this amount
   const balances: Record<string, Record<string, number>> = {};
 
@@ -89,6 +91,8 @@ export function calculateRawSplits(expenses: Expense[], members: Member[]): Sett
 }
 
 export function calculateSimplifiedSplits(expenses: Expense[], members: Member[]): Settlement[] {
+  if (members.length === 0) return [];
+
   // 1. Calculate the net balance of each user
   const netBalances: Record<string, number> = {};
   for (const m of members) {

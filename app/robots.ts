@@ -8,7 +8,17 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: '*',
       allow: '/',
-      disallow: ['/dashboard', '/plans/', '/friends', '/profile', '/groups'],
+      disallow: [
+        '/dashboard',
+        '/plans/',
+        '/friends',
+        '/profile',
+        '/groups',
+        '/settings',
+        '/onboarding',
+        '/api/',
+        '/invite/',
+      ],
     },
     sitemap: `${baseUrl}/sitemap.xml`,
   }

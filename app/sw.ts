@@ -28,8 +28,8 @@ self.addEventListener("push", (event) => {
       event.waitUntil(
         self.registration.showNotification(payload.title || "Planora Update", {
           body: payload.body,
-          icon: payload.icon || "/icon-192.png",
-          badge: payload.badge || "/icon-192.png",
+          icon: payload.icon || "/icon-192x192.png",
+          badge: payload.badge || "/icon-192x192.png",
           data: payload.data || {},
         })
       );

@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button"
 import { UserAvatar } from "@/components/shared/UserAvatar"
 import { Breadcrumb } from "@/components/shared/Breadcrumb"
 import { MemoriesSkeleton } from "@/components/shared/PageSkeleton"
+import { ErrorState } from "@/components/shared/ErrorState"
+import { toast } from "sonner"
 
 export default function MemoriesPage() {
   const params = useParams()
@@ -24,43 +26,65 @@ export default function MemoriesPage() {
   const [likedMemories, setLikedMemories] = useState<Set<string>>(new Set())
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
+  const [isLoading, setIsLoading] = useState(true)
+  const [hasError, setHasError] = useState(false)
 
   const fetchData = async () => {
-    // Fetch Plan
-    const { data: pData } = await supabase.from('plans').select('*').eq('id', planId).single()
-    setPlan(pData)
+    setIsLoading(true)
+    setHasError(false)
+    try {
+      // Fetch Plan
+      const { data: pData, error: pError } = await supabase
+        .from('plans')
+        .select('*')
+        .eq('id', planId)
+        .single()
 
-    // Trigger Confetti if completed and hasn't triggered yet (we can just trigger on mount if status == completed for demo)
-    if (pData?.status === 'completed' && !sessionStorage.getItem(`confetti_${planId}`)) {
-      confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } })
-      sessionStorage.setItem(`confetti_${planId}`, 'true')
-    }
-
-    // Fetch Memories
-    const { data: mData } = await supabase
-      .from('trip_memories')
-      .select(`
-        *,
-        user:profiles(full_name, avatar_url),
-        memory_likes(user_id)
-      `)
-      .eq('plan_id', planId)
-      .order('created_at', { ascending: false })
-
-    if (mData) {
-      setMemories(mData)
-      if (profile) {
-        const liked = new Set(
-          mData.filter(m => m.memory_likes.some((l: any) => l.user_id === profile.id)).map(m => m.id)
-        )
-        setLikedMemories(liked)
+      if (pError || !pData) {
+        setPlan(null)
+        setHasError(true)
+        return
       }
+      setPlan(pData)
+
+      // Trigger Confetti if completed and hasn't triggered yet
+      if (pData.status === 'completed' && !sessionStorage.getItem(`confetti_${planId}`)) {
+        confetti({ particleCount: 150, spread: 70, origin: { y: 0.6 } })
+        sessionStorage.setItem(`confetti_${planId}`, 'true')
+      }
+
+      // Fetch Memories
+      const { data: mData } = await supabase
+        .from('trip_memories')
+        .select(`
+          *,
+          user:profiles(full_name, avatar_url),
+          memory_likes(user_id)
+        `)
+        .eq('plan_id', planId)
+        .order('created_at', { ascending: false })
+
+      if (mData) {
+        setMemories(mData)
+        if (profile) {
+          const liked = new Set(
+            mData.filter(m => m.memory_likes.some((l: any) => l.user_id === profile.id)).map(m => m.id)
+          )
+          setLikedMemories(liked)
+        }
+      }
+    } catch (err) {
+      console.error("Failed to fetch memories:", err)
+      setPlan(null)
+      setHasError(true)
+    } finally {
+      setIsLoading(false)
     }
   }
 
   useEffect(() => {
     fetchData()
-  }, [planId, profile])
+  }, [planId, profile?.id])
 
   const handleLike = async (memoryId: string) => {
     if (!profile) return
@@ -96,12 +120,29 @@ export default function MemoriesPage() {
   const handleShare = () => {
     if (!plan?.share_token) return
     const url = `${window.location.origin}/share/${plan.share_token}`
-    navigator.clipboard.writeText(url)
-    setCopiedLink(true)
-    setTimeout(() => setCopiedLink(false), 2000)
+    navigator.clipboard
+      .writeText(url)
+      .then(() => {
+        setCopiedLink(true)
+        setTimeout(() => setCopiedLink(false), 2000)
+      })
+      .catch(() => {
+        toast.error("Could not copy link. Please copy it manually.")
+      })
   }
 
-  if (!plan) return <MemoriesSkeleton />
+  if (isLoading) return <MemoriesSkeleton />
+  if (hasError || !plan) {
+    return (
+      <ErrorState
+        variant="not_found"
+        title="Plan not found"
+        description="This plan may have been deleted or you don't have access."
+        backHref="/plans"
+        backLabel="Back to plans"
+      />
+    )
+  }
 
   return (
     <div className="max-w-6xl mx-auto pb-20 space-y-8">

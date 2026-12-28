@@ -1,7 +1,7 @@
 import { tool } from 'ai'
 import { z } from 'zod'
 import { getCoordinatesForLocation } from '@/lib/locationiq/geocode'
-import { cleanseAndValidateItineraryItem } from '@/lib/itinerary/sort'
+import { reorderDayItems, cleanseAndValidateItineraryItem } from '@/lib/itinerary/sort'
 
 interface BulkUpdateContext {
   supabase: any
@@ -50,6 +50,7 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
       let deleted_count = 0
       let upserted_count = 0
       const skipped_duplicates: string[] = []
+      const affectedDays = new Set<number>()
 
       const { data: dbItems } = await supabase
         .from('itinerary_items')
@@ -80,8 +81,8 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
               const coreExisting = clean(existing.title)
               if (coreNew === coreExisting && coreNew.length > 2) return true
 
-              const cleanLocNew = item.location_name.toLowerCase().replace(/[^a-z0-9]/g, '')
-              const cleanLocExisting = existing.location_name
+              const cleanLocNew = (item.location_name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+              const cleanLocExisting = (existing.location_name ?? '')
                 .toLowerCase()
                 .replace(/[^a-z0-9]/g, '')
               if (cleanLocNew === cleanLocExisting && cleanLocNew.length > 2) {
@@ -106,6 +107,7 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
               .from('itinerary_items')
               .select('*')
               .eq('id', id)
+              .eq('plan_id', planId)
               .single()
             if (existing && existing.suggestion_status !== 'suggestion') {
               await supabase.from('itinerary_items').insert({
@@ -126,6 +128,7 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
                 is_delete_suggestion: true,
                 created_by: user.id,
               })
+              affectedDays.add(existing.day_number)
               deleted_count++
             }
           }
@@ -143,30 +146,20 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
                 .from('itinerary_items')
                 .select('*')
                 .eq('id', item.id)
+                .eq('plan_id', planId)
                 .single()
-              if (existing) {
-                if (
-                  existing.suggestion_status === 'suggestion' &&
-                  existing.created_by === user.id
-                ) {
-                  await supabase
-                    .from('itinerary_items')
-                    .update({
-                      title: item.title,
-                      description: item.description,
-                      location_name: item.location_name,
-                      lat,
-                      lng,
-                      category: item.category,
-                      duration_minutes: item.duration_minutes,
-                      estimated_cost: item.estimated_cost,
-                    })
-                    .eq('id', item.id)
-                } else {
-                  await supabase.from('itinerary_items').insert({
-                    plan_id: planId,
-                    day_number: item.day_number,
-                    time_of_day: item.time_of_day,
+              if (!existing) {
+                continue
+              }
+              affectedDays.add(existing.day_number)
+              affectedDays.add(item.day_number)
+              if (
+                existing.suggestion_status === 'suggestion' &&
+                existing.created_by === user.id
+              ) {
+                await supabase
+                  .from('itinerary_items')
+                  .update({
                     title: item.title,
                     description: item.description,
                     location_name: item.location_name,
@@ -175,11 +168,26 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
                     category: item.category,
                     duration_minutes: item.duration_minutes,
                     estimated_cost: item.estimated_cost,
-                    suggestion_status: 'suggestion',
-                    parent_item_id: item.id,
-                    created_by: user.id,
                   })
-                }
+                  .eq('id', item.id)
+                  .eq('plan_id', planId)
+              } else {
+                await supabase.from('itinerary_items').insert({
+                  plan_id: planId,
+                  day_number: item.day_number,
+                  time_of_day: item.time_of_day,
+                  title: item.title,
+                  description: item.description,
+                  location_name: item.location_name,
+                  lat,
+                  lng,
+                  category: item.category,
+                  duration_minutes: item.duration_minutes,
+                  estimated_cost: item.estimated_cost,
+                  suggestion_status: 'suggestion',
+                  parent_item_id: item.id,
+                  created_by: user.id,
+                })
               }
             } else {
               await supabase.from('itinerary_items').insert({
@@ -197,9 +205,14 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
                 suggestion_status: 'suggestion',
                 created_by: user.id,
               })
+              affectedDays.add(item.day_number)
             }
             upserted_count++
           }
+        }
+
+        for (const dayNum of affectedDays) {
+          await reorderDayItems(supabase, planId, dayNum)
         }
 
         return {
@@ -212,17 +225,24 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
       }
 
       if (p.delete_item_ids && p.delete_item_ids.length > 0) {
-        const { error: deleteError } = await supabase
+        const { data: deletedRows, error: deleteError } = await supabase
           .from('itinerary_items')
           .delete()
           .in('id', p.delete_item_ids)
+          .eq('plan_id', planId)
+          .select('day_number')
         if (deleteError)
           return { success: false, error: `Deletion failed: ${deleteError.message}` }
-        deleted_count = p.delete_item_ids.length
+        for (const row of deletedRows || []) {
+          affectedDays.add(row.day_number)
+        }
+        deleted_count = deletedRows?.length ?? 0
       }
 
       if (filteredUpsertItems.length > 0) {
-        const preparedItems = []
+        const toUpdate: Array<Record<string, any>> = []
+        const toInsert: Array<Record<string, any>> = []
+
         for (const item of filteredUpsertItems) {
           let lat = 0
           let lng = 0
@@ -231,19 +251,37 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
               .from('itinerary_items')
               .select('*')
               .eq('id', item.id)
+              .eq('plan_id', planId)
               .single()
-            if (existing) {
-              lat = existing.lat
-              lng = existing.lng
-              if (item.location_name && item.location_name !== existing.location_name) {
-                const coords = await getCoordinatesForLocation(
-                  item.location_name,
-                  plan?.destination_name
-                )
-                lat = coords.lat
-                lng = coords.lng
-              }
+            if (!existing) {
+              continue
             }
+            affectedDays.add(existing.day_number)
+            lat = existing.lat
+            lng = existing.lng
+            if (item.location_name && item.location_name !== existing.location_name) {
+              const coords = await getCoordinatesForLocation(
+                item.location_name,
+                plan?.destination_name
+              )
+              lat = coords.lat
+              lng = coords.lng
+            }
+            toUpdate.push({
+              id: item.id,
+              day_number: item.day_number,
+              time_of_day: item.time_of_day,
+              title: item.title,
+              description: item.description,
+              location_name: item.location_name,
+              category: item.category,
+              duration_minutes: item.duration_minutes,
+              estimated_cost: item.estimated_cost,
+              lat,
+              lng,
+              suggestion_status: 'approved',
+            })
+            affectedDays.add(item.day_number)
           } else {
             const coords = await getCoordinatesForLocation(
               item.location_name,
@@ -251,34 +289,37 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
             )
             lat = coords.lat
             lng = coords.lng
+            toInsert.push({
+              plan_id: planId,
+              day_number: item.day_number,
+              time_of_day: item.time_of_day,
+              title: item.title,
+              description: item.description,
+              location_name: item.location_name,
+              category: item.category,
+              duration_minutes: item.duration_minutes,
+              estimated_cost: item.estimated_cost,
+              lat,
+              lng,
+              sort_order: 99,
+              suggestion_status: 'approved',
+            })
+            affectedDays.add(item.day_number)
           }
-
-          preparedItems.push({
-            ...(item.id ? { id: item.id } : {}),
-            plan_id: planId,
-            day_number: item.day_number,
-            time_of_day: item.time_of_day,
-            title: item.title,
-            description: item.description,
-            location_name: item.location_name,
-            category: item.category,
-            duration_minutes: item.duration_minutes,
-            estimated_cost: item.estimated_cost,
-            lat,
-            lng,
-            sort_order: 99,
-            suggestion_status: 'approved',
-          })
         }
 
-        const toUpdate = preparedItems.filter((item) => !!item.id)
-        const toInsert = preparedItems.filter((item) => !item.id)
-
         if (toUpdate.length > 0) {
-          const { error: updateError } = await supabase.from('itinerary_items').upsert(toUpdate)
-          if (updateError)
-            return { success: false, error: `Update failed: ${updateError.message}` }
-          upserted_count += toUpdate.length
+          for (const row of toUpdate) {
+            const { id, ...fields } = row
+            const { error: updateError } = await supabase
+              .from('itinerary_items')
+              .update(fields)
+              .eq('id', id)
+              .eq('plan_id', planId)
+            if (updateError)
+              return { success: false, error: `Update failed: ${updateError.message}` }
+            upserted_count++
+          }
         }
 
         if (toInsert.length > 0) {
@@ -287,6 +328,10 @@ export function createBulkUpdateTool({ supabase, planId, user, isAdmin, plan }: 
             return { success: false, error: `Insert failed: ${insertError.message}` }
           upserted_count += toInsert.length
         }
+      }
+
+      for (const dayNum of affectedDays) {
+        await reorderDayItems(supabase, planId, dayNum)
       }
 
       return { success: true, deleted_count, upserted_count, skipped_duplicates }

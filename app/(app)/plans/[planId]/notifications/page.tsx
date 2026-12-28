@@ -33,34 +33,68 @@ export default function NotificationsPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
 
+  const [hasError, setHasError] = useState(false)
+
   useEffect(() => {
+    let isCancelled = false
+
     async function fetchData() {
       setIsLoading(true)
-      const { data: pData } = await supabase.from('plans').select('*').eq('id', planId).single()
-      setPlan(pData)
-
-      if (profile) {
-        const { data: prefData } = await supabase
-          .from('plan_notification_preferences')
+      setHasError(false)
+      try {
+        const { data: pData, error: pError } = await supabase
+          .from('plans')
           .select('*')
-          .eq('plan_id', planId)
-          .eq('user_id', profile.id)
+          .eq('id', planId)
           .single()
 
-        if (prefData) {
-          setPreferences({
-            opt_out_t30: prefData.opt_out_t30,
-            opt_out_t7: prefData.opt_out_t7,
-            opt_out_t24: prefData.opt_out_t24,
-            opt_out_t0: prefData.opt_out_t0,
-          })
+        if (isCancelled) return
+        if (pError || !pData) {
+          setPlan(null)
+          setHasError(true)
+          return
         }
+        setPlan(pData)
+
+        if (profile?.id) {
+          const { data: prefData } = await supabase
+            .from('plan_notification_preferences')
+            .select('*')
+            .eq('plan_id', planId)
+            .eq('user_id', profile.id)
+            .maybeSingle()
+
+          if (!isCancelled && prefData) {
+            setPreferences({
+              opt_out_t30: prefData.opt_out_t30,
+              opt_out_t7: prefData.opt_out_t7,
+              opt_out_t24: prefData.opt_out_t24,
+              opt_out_t0: prefData.opt_out_t0,
+            })
+          }
+        }
+      } catch (err) {
+        console.error("Failed to load notification settings:", err)
+        if (!isCancelled) {
+          setPlan(null)
+          setHasError(true)
+        }
+      } finally {
+        if (!isCancelled) setIsLoading(false)
       }
-      setIsLoading(false)
     }
 
-    if (profile) fetchData()
-  }, [planId, profile, supabase])
+    if (planId) {
+      fetchData()
+    } else {
+      setIsLoading(false)
+      setHasError(true)
+    }
+
+    return () => {
+      isCancelled = true
+    }
+  }, [planId, profile?.id, supabase])
 
   const handleToggle = async (key: keyof Preferences, checked: boolean) => {
     if (!profile) return
@@ -89,7 +123,7 @@ export default function NotificationsPage() {
   }
 
   if (isLoading) return <div className="text-center py-20 text-slate-500 dark:text-slate-400 transition-colors duration-300">Loading settings...</div>
-  if (!plan) return <ErrorState variant="not_found" title="Plan not found" backHref="/plans" backLabel="Back to plans" />
+  if (hasError || !plan) return <ErrorState variant="not_found" title="Plan not found" backHref="/plans" backLabel="Back to plans" />
 
   const triggers = [
     {
@@ -161,7 +195,7 @@ export default function NotificationsPage() {
                 <div className="mt-4 bg-slate-900 dark:bg-slate-950 text-white p-4 rounded-2xl shadow-lg inline-block relative max-w-sm border border-slate-800">
                   <div className="absolute -top-2 left-4 w-4 h-4 bg-slate-900 dark:bg-slate-950 border-t border-l border-slate-800 dark:border-slate-800 rotate-45" />
                   <div className="flex items-center gap-2 mb-1">
-                    <img src="/icon-192.png" className="w-4 h-4 rounded-sm bg-white" alt="" />
+                    <img src="/icon-192x192.png" className="w-4 h-4 rounded-sm bg-white" alt="" />
                     <span className="text-[10px] font-bold text-white/60 uppercase tracking-wider">Planora</span>
                   </div>
                   <p className="text-sm leading-tight text-white/90">

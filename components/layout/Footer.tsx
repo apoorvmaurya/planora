@@ -17,6 +17,8 @@ const GithubIcon = ({ className }: { className?: string }) => (
 
 export function Footer() {
   const [mounted, setMounted] = React.useState(false);
+  const [email, setEmail] = React.useState("");
+  const [notice, setNotice] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     setMounted(true);
@@ -37,10 +39,20 @@ export function Footer() {
   ];
 
   const socialLinks = [
-    { icon: TwitterIcon, href: "#", label: "Twitter", color: "hover:text-[#1DA1F2] hover:border-[#1DA1F2]" },
-    { icon: InstagramIcon, href: "#", label: "Instagram", color: "hover:text-[#E1306C] hover:border-[#E1306C]" },
-    { icon: GithubIcon, href: "#", label: "GitHub", color: "hover:text-slate-900 dark:hover:text-white hover:border-slate-900 dark:hover:border-white" },
+    { icon: GithubIcon, href: "https://github.com/apoorvmaurya/planora", label: "Planora on GitHub", color: "hover:text-slate-900 dark:hover:text-white hover:border-slate-900 dark:hover:border-white", external: true },
+    { icon: TwitterIcon, href: null, label: "Twitter (coming soon)", color: "", external: false },
+    { icon: InstagramIcon, href: null, label: "Instagram (coming soon)", color: "", external: false },
   ];
+
+  const handleJoin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !/\S+@\S+\.\S+/.test(email)) {
+      setNotice("Please enter a valid email address.");
+      return;
+    }
+    setNotice("Mailing list signup is coming soon — visit Coming Soon to join the waitlist.");
+    setEmail("");
+  };
 
   return (
     <footer className="w-full border-t border-slate-200/50 dark:border-slate-800/60 bg-slate-50/80 dark:bg-slate-950/60 backdrop-blur-xl transition-colors duration-500 relative overflow-hidden">
@@ -68,19 +80,33 @@ export function Footer() {
                 </p>
                 {/* Social Icons */}
                 <div className="flex gap-3 pt-2">
-                  {socialLinks.map((social, index) => {
+                  {socialLinks.map((social) => {
                     const Icon = social.icon;
+                    if (social.href) {
+                      return (
+                        <motion.a
+                          key={social.label}
+                          href={social.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label={social.label}
+                          whileHover={{ scale: 1.1, y: -2 }}
+                          whileTap={{ scale: 0.95 }}
+                          className={`w-10 h-10 rounded-full bg-white/60 dark:bg-slate-900/60 backdrop-blur-md border border-slate-200/60 dark:border-slate-800/80 flex items-center justify-center text-slate-500 dark:text-slate-400 transition-all duration-300 shadow-sm ${social.color}`}
+                        >
+                          <Icon className="w-[18px] h-[18px]" />
+                        </motion.a>
+                      );
+                    }
                     return (
-                      <motion.a
-                        key={index}
-                        href={social.href}
+                      <span
+                        key={social.label}
                         aria-label={social.label}
-                        whileHover={{ scale: 1.1, y: -2 }}
-                        whileTap={{ scale: 0.95 }}
-                        className={`w-10 h-10 rounded-full bg-white/60 dark:bg-slate-900/60 backdrop-blur-md border border-slate-200/60 dark:border-slate-800/80 flex items-center justify-center text-slate-400 dark:text-slate-500 transition-all duration-300 shadow-sm ${social.color}`}
+                        title={social.label}
+                        className="w-10 h-10 rounded-full bg-white/40 dark:bg-slate-900/40 border border-slate-200/40 dark:border-slate-800/60 flex items-center justify-center text-slate-300 dark:text-slate-600 cursor-not-allowed"
                       >
                         <Icon className="w-[18px] h-[18px]" />
-                      </motion.a>
+                      </span>
                     );
                   })}
                 </div>
@@ -140,16 +166,33 @@ export function Footer() {
                   Join our mailing list to receive the latest updates, templates, and travel guides.
                 </p>
               </div>
-              <div className="relative flex items-center w-full max-w-md pt-2">
+              <form onSubmit={handleJoin} className="relative flex items-center w-full max-w-md pt-2">
                 <input
                   type="email"
+                  aria-label="Email address for updates"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (notice) setNotice(null);
+                  }}
                   placeholder="your.email@domain.com"
                   className="w-full bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800/80 rounded-xl py-3.5 pl-5 pr-[5.5rem] text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-[#16795A]/30 focus:border-[#16795A] dark:focus:border-teal-500 transition-all duration-300 shadow-sm"
                 />
-                <button className="absolute right-2 bg-[#16795A] hover:bg-[#115E46] text-white text-xs font-bold px-5 py-2.5 rounded-lg transition-all duration-200 cursor-pointer shadow-sm hover:shadow-md hover:shadow-[#16795A]/20">
+                <button
+                  type="submit"
+                  className="absolute right-2 bg-[#16795A] hover:bg-[#115E46] text-white text-xs font-bold px-5 py-2.5 rounded-lg transition-all duration-200 cursor-pointer shadow-sm hover:shadow-md hover:shadow-[#16795A]/20"
+                >
                   Join
                 </button>
-              </div>
+              </form>
+              {notice && (
+                <p role="status" className="text-xs text-slate-600 dark:text-slate-400">
+                  {notice}{" "}
+                  <Link href="/coming-soon" className="font-semibold text-[#16795A] dark:text-teal-400 underline">
+                    Coming Soon
+                  </Link>
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -163,7 +206,7 @@ export function Footer() {
             © {mounted ? new Date().getFullYear() : 2026} Planora. All rights reserved.
           </p>
           <p className="flex items-center gap-1.5 font-medium">
-            Made with <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 animate-pulse" /> for better trips.
+            Made with <Heart className="w-3.5 h-3.5 text-red-500 fill-red-500 animate-pulse" aria-hidden="true" /> for better trips.
           </p>
         </div>
       </div>

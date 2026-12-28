@@ -48,6 +48,27 @@ function isTableRow(line: string): boolean {
   return trimmed.includes("|") && trimmed.length >= 3
 }
 
+function sanitizeHref(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+
+  // Reject control chars or obfuscated whitespace inside scheme detection
+  const normalized = trimmed.replace(/[\u0000-\u0020\u007f]+/g, "")
+  if (normalized.startsWith("/") && !normalized.startsWith("//") && !normalized.startsWith("/\\")) {
+    return trimmed
+  }
+
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
+      return trimmed
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
 export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
   if (!content) return null
 
@@ -68,12 +89,16 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
       if (part.startsWith("[") && part.includes("](") && part.endsWith(")")) {
         const match = part.match(/^\[([^\]]+)\]\(([^)]+)\)$/)
         if (match) {
+          const safeHref = sanitizeHref(match[2])
+          if (!safeHref) {
+            return <React.Fragment key={index}>{match[1]}</React.Fragment>
+          }
+          const isExternal = safeHref.startsWith("http://") || safeHref.startsWith("https://")
           return (
             <a
               key={index}
-              href={match[2]}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={safeHref}
+              {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
               className="text-[#16795A] dark:text-teal-400 font-medium underline underline-offset-2 hover:opacity-80"
             >
               {match[1]}
@@ -108,6 +133,17 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
 
       return <React.Fragment key={index}>{part}</React.Fragment>
     })
+  }
+
+  const renderTableCell = (cell: string): React.ReactNode => {
+    const segments = cell.split(/<br\s*\/?>/gi)
+    if (segments.length === 1) return renderInline(cell)
+    return segments.map((segment, segIdx) => (
+      <React.Fragment key={segIdx}>
+        {renderInline(segment)}
+        {segIdx < segments.length - 1 && <br />}
+      </React.Fragment>
+    ))
   }
 
   const lines = content.split("\n")
@@ -161,14 +197,17 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
       }
 
       elements.push(
-        <div key={`table-${elements.length}`} className="my-2.5 max-w-full overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 shadow-2xs">
-          <table className="w-full text-left text-xs border-collapse">
+        <div
+          key={`table-${elements.length}`}
+          className="my-2 w-full max-w-full overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 shadow-2xs"
+        >
+          <table className="min-w-full text-left text-xs border-collapse">
             <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-900 dark:text-white border-b border-slate-200 dark:border-slate-800 font-bold">
               <tr>
                 {headerRow.map((h, colIdx) => (
                   <th
                     key={colIdx}
-                    className={`p-2.5 sm:px-3 sm:py-2.5 whitespace-nowrap ${
+                    className={`p-2 sm:px-3 sm:py-2.5 whitespace-nowrap ${
                       alignments[colIdx] === "center"
                         ? "text-center"
                         : alignments[colIdx] === "right"
@@ -176,7 +215,7 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
                           : "text-left"
                     }`}
                   >
-                    {renderInline(h)}
+                    {renderTableCell(h)}
                   </th>
                 ))}
               </tr>
@@ -189,7 +228,7 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
                     return (
                       <td
                         key={colIdx}
-                        className={`p-2.5 sm:px-3 sm:py-2.5 leading-snug ${
+                        className={`p-2 sm:px-3 sm:py-2.5 leading-snug align-top ${
                           alignments[colIdx] === "center"
                             ? "text-center"
                             : alignments[colIdx] === "right"
@@ -197,7 +236,7 @@ export function MarkdownText({ content, className = "" }: MarkdownTextProps) {
                               : "text-left"
                         }`}
                       >
-                        {renderInline(cell)}
+                        {renderTableCell(cell)}
                       </td>
                     )
                   })}

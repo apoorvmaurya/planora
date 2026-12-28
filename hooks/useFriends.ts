@@ -107,6 +107,12 @@ export function useFriends() {
       return
     }
 
+    const sanitizedQuery = query.replace(/[,()*]/g, "").trim()
+    if (sanitizedQuery.length < 2) {
+      setSearchResults([])
+      return
+    }
+
     try {
       const excludeIds = [
         profile.id,
@@ -119,7 +125,7 @@ export function useFriends() {
         .from('profiles')
         .select('*')
         .not('id', 'in', `(${excludeIds.join(',')})`)
-        .or(`username.ilike.%${query}%,full_name.ilike.%${query}%`)
+        .or(`username.ilike.%${sanitizedQuery}%,full_name.ilike.%${sanitizedQuery}%`)
         .limit(10)
 
       if (error) throw error

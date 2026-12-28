@@ -17,17 +17,21 @@ export async function GET(req: Request) {
   }
 
   const { searchParams } = new URL(req.url)
-  const q = searchParams.get('q') || ""
+  const q = (searchParams.get('q') || "").trim()
 
   if (q.length < 2) {
     return NextResponse.json([])
   }
 
+  if (q.length > 120) {
+    return NextResponse.json({ error: "Query must be 120 characters or fewer." }, { status: 400 })
+  }
+
   try {
     const results = await autocomplete(q)
     return NextResponse.json(results)
-  } catch (err: any) {
+  } catch (err) {
     console.error("[Autocomplete Proxy] Request failed:", err)
-    return NextResponse.json({ error: err.message || "Failed to fetch autocomplete suggestions" }, { status: 500 })
+    return NextResponse.json({ error: "Failed to fetch autocomplete suggestions" }, { status: 500 })
   }
 }

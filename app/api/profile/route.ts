@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import { z } from "zod"
 import { rateLimit } from "@/lib/security/rateLimiter"
+import { parseJsonBody } from "@/lib/validations/api"
 
 const updateProfileSchema = z.object({
   city: z.string().max(100).optional(),
@@ -54,8 +55,11 @@ export async function PATCH(req: Request) {
       return NextResponse.json({ error: "Rate limit exceeded. Please wait a moment." }, { status: 429 })
     }
 
-    const body = await req.json()
-    const parsed = updateProfileSchema.safeParse(body)
+    const jsonResult = await parseJsonBody(req)
+    if (!jsonResult.ok) {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    }
+    const parsed = updateProfileSchema.safeParse(jsonResult.data)
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid profile data" }, { status: 400 })
     }

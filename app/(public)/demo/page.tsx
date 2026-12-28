@@ -19,7 +19,8 @@ import {
   CreditCard,
   Send,
   Loader2,
-  Sparkles
+  Sparkles,
+  ArrowLeft
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -246,46 +247,44 @@ export default function DemoPage() {
     }))
   }
 
+  const makeDemoId = (prefix: string) =>
+    `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+
   // PlaBot Chat Simulation & Live Response with honest labeling and timeout
   const executeSendPrompt = async (promptToSend: string, isRetry = false) => {
-    if (!promptToSend.trim() || botLoading) return
+    const trimmedPrompt = promptToSend.trim()
+    if (!trimmedPrompt || botLoading) return
 
     setBotPrompt("")
     setBotLoading(true)
     setBotSource("streaming")
 
-    const userMsgId = `user-${Date.now()}`
-    const assistantMsgId = `assistant-${Date.now()}`
+    const userMsgId = makeDemoId("user")
+    const assistantMsgId = makeDemoId("assistant")
+    let bubbleSeeded = false
+    let fullAnswer = ""
 
-    if (!isRetry) {
-      setBotMessages(prev => [
-        ...prev,
-        { id: userMsgId, role: "user", content: promptToSend }
-      ])
-    } else {
-      setBotMessages(prev => prev.filter(m => !m.isError))
-    }
+    const baseHistory = botMessages.filter(m => !m.isError && m.content.trim().length > 0)
+    const historyToSend = isRetry
+      ? baseHistory
+      : [...baseHistory, { id: userMsgId, role: "user" as const, content: trimmedPrompt }]
+
+    setBotMessages(historyToSend)
 
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), 20000)
 
     try {
-      const historyPayload = botMessages
-        .filter(m => !m.isError)
+      const payloadMessages = historyToSend
+        .slice(-30)
         .map(m => ({ role: m.role, content: m.content }))
 
       const res = await fetch("/api/plabot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: [
-            {
-              role: "system",
-              content: "You are PlaBot, an enthusiastic, knowledgeable travel planner assisting with a 5-day group trip to Tokyo. Answer concisely using markdown formatting (bullet points, bold text) and realistic prices in USD or JPY."
-            },
-            ...historyPayload,
-            { role: "user", content: promptToSend }
-          ]
+          context: "demo",
+          messages: payloadMessages
         }),
         signal: controller.signal
       })
@@ -301,8 +300,8 @@ export default function DemoPage() {
 
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
-      let fullAnswer = ""
 
+      bubbleSeeded = true
       setBotMessages(prev => [
         ...prev,
         { id: assistantMsgId, role: "assistant", content: "", isSample: false }
@@ -323,26 +322,43 @@ export default function DemoPage() {
       }
 
       setBotSource("live")
-    } catch (err: any) {
+    } catch (err: unknown) {
       clearTimeout(timeoutId)
       console.warn("Demo PlaBot request failed:", err)
 
-      const isTimeout = err.name === "AbortError"
+      const isTimeout = err instanceof Error && err.name === "AbortError"
       const errorText = isTimeout
         ? "Request timed out after 20 seconds."
-        : "Live AI stream could not be reached."
+        : fullAnswer.trim()
+          ? "Live AI stream dropped before completing."
+          : "Live AI stream could not be reached."
 
       setBotSource("error")
-      setBotMessages(prev => [
-        ...prev,
-        {
-          id: assistantMsgId,
-          role: "assistant",
-          content: `${errorText} You can retry the live connection or load an offline sample answer below.`,
-          isError: true,
-          failedPrompt: promptToSend
+      setBotMessages(prev => {
+        const errorContent = `${errorText} You can retry the live connection or load an offline sample answer below.`
+        if (bubbleSeeded && prev.some(m => m.id === assistantMsgId)) {
+          return prev.map(m =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: errorContent,
+                  isError: true,
+                  failedPrompt: trimmedPrompt
+                }
+              : m
+          )
         }
-      ])
+        return [
+          ...prev,
+          {
+            id: makeDemoId("err"),
+            role: "assistant",
+            content: errorContent,
+            isError: true,
+            failedPrompt: trimmedPrompt
+          }
+        ]
+      })
     } finally {
       setBotLoading(false)
     }
@@ -361,7 +377,7 @@ export default function DemoPage() {
       return [
         ...withoutError,
         {
-          id: `sample-${Date.now()}`,
+          id: makeDemoId("sample"),
           role: "assistant",
           content: sampleContent,
           isSample: true
@@ -412,20 +428,30 @@ export default function DemoPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-300">
-      {/* Top Recruiter Demo Banner */}
-      <div className="sticky top-0 z-50 bg-linear-to-r from-emerald-600 via-teal-600 to-cyan-600 text-white px-4 py-3 shadow-md">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs sm:text-sm">
-          <div className="flex items-center gap-2">
-            <span className="flex h-2.5 w-2.5 relative">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-white"></span>
-            </span>
-            <span className="font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded text-[11px]">
-              Live Recruiter Demo
-            </span>
-            <span className="hidden md:inline font-medium">
-              No signup required. Test interactive voting, day-by-day itineraries, group expense splits, and PlaBot.
-            </span>
+      {/* Top Interactive Demo Banner */}
+      <header className="sticky top-0 z-50 bg-linear-to-r from-emerald-600 via-teal-600 to-cyan-600 text-white px-4 py-3 shadow-md">
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs sm:text-sm">
+          <div className="flex items-center gap-3 w-full sm:w-auto justify-between sm:justify-start">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 font-extrabold tracking-tight text-white hover:opacity-90 transition-opacity shrink-0"
+              aria-label="Back to Planora home"
+            >
+              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+              <span>Planora</span>
+            </Link>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex h-2 w-2 relative shrink-0" aria-hidden="true">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-white"></span>
+              </span>
+              <span className="font-bold uppercase tracking-wider bg-white/20 px-2 py-0.5 rounded text-[11px] whitespace-nowrap">
+                Interactive Demo
+              </span>
+              <span className="hidden lg:inline font-medium truncate">
+                No signup required. Test voting, itineraries, expense splits, and PlaBot.
+              </span>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button 
@@ -434,19 +460,19 @@ export default function DemoPage() {
               onClick={handleReset}
               className="h-7 text-xs bg-white/10 hover:bg-white/20 text-white border-white/30"
             >
-              <RotateCcw className="w-3 h-3 mr-1" /> Reset Data
+              <RotateCcw className="w-3 h-3 mr-1" aria-hidden="true" /> Reset Data
             </Button>
             <Link href="/signup">
               <Button size="sm" className="h-7 text-xs bg-white text-emerald-800 hover:bg-white/90 font-bold">
-                Create Your Own Trip <ArrowRight className="w-3 h-3 ml-1" />
+                Create Your Own Trip <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
               </Button>
             </Link>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Main Container */}
-      <div className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+      <main className="max-w-6xl mx-auto px-4 pt-8 pb-28 sm:pb-24 space-y-8">
         {/* Trip Header Banner */}
         <div className="relative rounded-3xl overflow-hidden bg-slate-900 text-white p-6 sm:p-10 shadow-2xl border border-slate-800">
           <div className="absolute inset-0 bg-linear-to-r from-emerald-950/80 via-slate-900/90 to-cyan-950/70" />
@@ -454,7 +480,7 @@ export default function DemoPage() {
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge className="bg-[#16795A] hover:bg-[#16795A] text-white border-none font-semibold text-xs">
-                  ✨ Seeded Recruiter Workspace
+                  ✨ Sample Workspace
                 </Badge>
                 <Badge variant="outline" className="border-slate-700 text-slate-300 text-xs">
                   ● 4 Demo Members (Simulated Presence)
@@ -467,20 +493,20 @@ export default function DemoPage() {
                 Ancient temples, bustling street markets, neon-lit alleyways, and digital art wonders with the wandering nomads.
               </p>
               <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm text-slate-300 font-medium pt-2">
-                <span className="flex items-center gap-1.5"><MapPin className="w-4 h-4 text-teal-400" /> Tokyo, Japan</span>
-                <span>•</span>
-                <span className="flex items-center gap-1.5"><CalendarDays className="w-4 h-4 text-teal-400" /> Oct 12 - Oct 17, 2026</span>
-                <span>•</span>
-                <span className="flex items-center gap-1.5"><Users className="w-4 h-4 text-teal-400" /> 4 Travelers</span>
-                <span>•</span>
-                <span className="flex items-center gap-1.5"><DollarSign className="w-4 h-4 text-teal-400" /> $2,800 USD Budget</span>
+                <span className="flex items-center gap-1.5"><MapPin className="w-4 h-4 text-teal-400" aria-hidden="true" /> Tokyo, Japan</span>
+                <span aria-hidden="true">•</span>
+                <span className="flex items-center gap-1.5"><CalendarDays className="w-4 h-4 text-teal-400" aria-hidden="true" /> Oct 12 - Oct 17, 2026</span>
+                <span aria-hidden="true">•</span>
+                <span className="flex items-center gap-1.5"><Users className="w-4 h-4 text-teal-400" aria-hidden="true" /> 4 Travelers</span>
+                <span aria-hidden="true">•</span>
+                <span className="flex items-center gap-1.5"><DollarSign className="w-4 h-4 text-teal-400" aria-hidden="true" /> $2,800 USD Budget</span>
               </div>
             </div>
 
             <div className="flex items-center gap-3">
               <Link href="/signup">
                 <Button className="bg-[#16795A] hover:bg-[#115E46] text-white font-bold rounded-2xl shadow-lg shadow-[#16795A]/30">
-                  Save as Template <ArrowRight className="w-4 h-4 ml-1.5" />
+                  Save as Template <ArrowRight className="w-4 h-4 ml-1.5" aria-hidden="true" />
                 </Button>
               </Link>
             </div>
@@ -488,36 +514,55 @@ export default function DemoPage() {
         </div>
 
         {/* Feature Navigation Tabs */}
-        <div className="flex border-b border-slate-200 dark:border-slate-800 gap-6 text-sm font-semibold">
+        <div
+          role="tablist"
+          aria-label="Demo workspace sections"
+          className="flex overflow-x-auto border-b border-slate-200 dark:border-slate-800 gap-4 sm:gap-6 text-xs sm:text-sm font-semibold -mx-4 px-4 sm:mx-0 sm:px-0"
+        >
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "itinerary"}
             onClick={() => setActiveTab("itinerary")}
-            className={`pb-3 border-b-2 flex items-center gap-2 transition-all cursor-pointer ${
+            className={`pb-3 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === "itinerary" 
                 ? "border-[#16795A] text-[#16795A] font-bold" 
                 : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
-            <CalendarDays className="w-4 h-4" /> Day-by-Day Itinerary ({items.length})
+            <CalendarDays className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">Itinerary ({items.length})</span>
+            <span className="hidden sm:inline">Day-by-Day Itinerary ({items.length})</span>
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "expenses"}
             onClick={() => setActiveTab("expenses")}
-            className={`pb-3 border-b-2 flex items-center gap-2 transition-all cursor-pointer ${
+            className={`pb-3 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === "expenses" 
                 ? "border-[#16795A] text-[#16795A] font-bold" 
                 : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
-            <CreditCard className="w-4 h-4" /> Group Expense Splitter (${totalExpenses.toFixed(0)})
+            <CreditCard className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">Expenses (${totalExpenses.toFixed(0)})</span>
+            <span className="hidden sm:inline">Group Expense Splitter (${totalExpenses.toFixed(0)})</span>
           </button>
           <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "plabot"}
             onClick={() => setActiveTab("plabot")}
-            className={`pb-3 border-b-2 flex items-center gap-2 transition-all cursor-pointer ${
+            className={`pb-3 border-b-2 flex items-center gap-1.5 sm:gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === "plabot" 
                 ? "border-[#16795A] text-[#16795A] font-bold" 
                 : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
             }`}
           >
-            <Bot className="w-4 h-4" /> PlaBot AI Assistant
+            <Bot className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">PlaBot AI</span>
+            <span className="hidden sm:inline">PlaBot AI Assistant</span>
           </button>
         </div>
 
@@ -525,18 +570,23 @@ export default function DemoPage() {
         {activeTab === "itinerary" && (
           <div className="space-y-6">
             {/* Day Selector Pills */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-2">
+            <div className="flex items-center gap-2 overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0">
               {[1, 2, 3, 4, 5].map(day => (
                 <button
                   key={day}
+                  type="button"
+                  aria-pressed={selectedDay === day}
                   onClick={() => setSelectedDay(day)}
-                  className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer shrink-0 ${
+                  className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                     selectedDay === day
                       ? "bg-[#16795A] text-white shadow-md shadow-[#16795A]/25"
                       : "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
-                  Day {day} {day === 1 ? "(Asakusa)" : day === 2 ? "(Shibuya)" : day === 3 ? "(Hakone)" : ""}
+                  Day {day}
+                  <span className="hidden sm:inline">
+                    {day === 1 ? " (Asakusa)" : day === 2 ? " (Shibuya)" : day === 3 ? " (Hakone)" : ""}
+                  </span>
                 </button>
               ))}
             </div>
@@ -825,8 +875,10 @@ export default function DemoPage() {
               ].map((suggestion, sIdx) => (
                 <button
                   key={sIdx}
-                  onClick={() => { setBotPrompt(suggestion); }}
-                  className="text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 px-3 py-1 rounded-full border border-slate-200 dark:border-slate-700 shrink-0 cursor-pointer"
+                  type="button"
+                  disabled={botLoading}
+                  onClick={() => { void executeSendPrompt(suggestion) }}
+                  className="text-[11px] bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-600 dark:text-slate-300 px-3 py-1 rounded-full border border-slate-200 dark:border-slate-700 shrink-0 whitespace-nowrap cursor-pointer"
                 >
                   {suggestion}
                 </button>
@@ -837,6 +889,7 @@ export default function DemoPage() {
             <form onSubmit={handleSendPrompt} className="p-4 border-t border-slate-200 dark:border-slate-800 flex gap-2">
               <input
                 type="text"
+                aria-label="Ask PlaBot about Tokyo trip planning"
                 value={botPrompt}
                 onChange={e => setBotPrompt(e.target.value)}
                 placeholder="Ask PlaBot about restaurants, transit, or day planning in Tokyo..."
@@ -845,15 +898,16 @@ export default function DemoPage() {
               />
               <Button
                 type="submit"
+                aria-label="Send message"
                 disabled={botLoading || !botPrompt.trim()}
                 className="bg-[#16795A] hover:bg-[#115E46] text-white px-5 rounded-xl font-bold text-xs cursor-pointer shadow-sm"
               >
-                {botLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                {botLoading ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <Send className="w-4 h-4" aria-hidden="true" />}
               </Button>
             </form>
           </div>
         )}
-      </div>
+      </main>
     </div>
   )
 }

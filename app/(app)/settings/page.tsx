@@ -82,10 +82,14 @@ export default function SettingsPage() {
       setIsPushSupported(true)
       setNotificationPermission(Notification.permission)
       
-      navigator.serviceWorker.ready.then(async (registration) => {
-        const sub = await registration.pushManager.getSubscription()
-        setIsSubscribed(!!sub)
-      })
+      navigator.serviceWorker.ready
+        .then(async (registration) => {
+          const sub = await registration.pushManager.getSubscription()
+          setIsSubscribed(!!sub)
+        })
+        .catch((err) => {
+          console.error("Failed to check push subscription status:", err)
+        })
     }
   }, [])
 

@@ -5,7 +5,19 @@ export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url)
   const code = searchParams.get('code')
   const rawNext = searchParams.get('next') ?? '/dashboard'
-  const next = /^\/(?!\/|\\)/.test(rawNext) ? rawNext : '/dashboard'
+  const isSafeRelativePath =
+    /^\/(?!\/|\\)/.test(rawNext) && !/[\r\n]/.test(rawNext)
+  let next = '/dashboard'
+  if (isSafeRelativePath) {
+    try {
+      const resolved = new URL(rawNext, origin)
+      if (resolved.origin === origin) {
+        next = `${resolved.pathname}${resolved.search}${resolved.hash}`
+      }
+    } catch {
+      next = '/dashboard'
+    }
+  }
 
   if (code) {
     const supabase = await createClient()

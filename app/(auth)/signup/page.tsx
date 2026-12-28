@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { motion } from "framer-motion";
 import { createClient } from "@/lib/supabase/client";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -33,10 +33,27 @@ const formSchema = z.object({
     .regex(/[^A-Za-z0-9]/, { message: "Must contain at least one special character." }),
 });
 
-export default function SignupPage() {
+function getSafeNextPath(rawNext: string | null): string | null {
+  if (rawNext && /^\/(?!\/|\\)/.test(rawNext) && !/[\r\n]/.test(rawNext)) {
+    return rawNext;
+  }
+  return null;
+}
+
+function SignupFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const supabase = createClient();
   const [isLoading, setIsLoading] = useState(false);
+
+  const safeNextParam = useMemo(
+    () => getSafeNextPath(searchParams.get("next")),
+    [searchParams]
+  );
+  const redirectTarget = safeNextParam ?? "/onboarding";
+  const loginHref = safeNextParam
+    ? `/login?next=${encodeURIComponent(safeNextParam)}`
+    : "/login";
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -61,7 +78,7 @@ export default function SignupPage() {
   };
 
   const strength = checkStrength(passwordValue);
-  
+
   const suggestPassword = () => {
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()_+~`|}{[]:;?><,./-=";
     let newPassword = "P1@"; // guarantee uppercase, number, special
@@ -77,6 +94,7 @@ export default function SignupPage() {
       email: values.email,
       password: values.password,
       options: {
+        emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTarget)}`,
         data: {
           full_name: values.fullName,
         },
@@ -91,10 +109,10 @@ export default function SignupPage() {
 
     if (data.user && !data.session) {
       toast.success("Verification email sent! Please check your inbox to confirm your email.");
-      router.push("/login");
+      router.push(loginHref);
     } else {
       toast.success("Account created successfully!");
-      router.push("/onboarding");
+      router.push(redirectTarget);
     }
   }
 
@@ -102,7 +120,7 @@ export default function SignupPage() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=/onboarding`,
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTarget)}`,
       },
     });
 
@@ -162,8 +180,8 @@ export default function SignupPage() {
                 <FormItem>
                   <div className="flex items-center justify-between">
                     <FormLabel className="text-slate-700 dark:text-slate-300">Password</FormLabel>
-                    <button 
-                      type="button" 
+                    <button
+                      type="button"
                       onClick={suggestPassword}
                       className="text-xs text-[#16795A] hover:underline flex items-center font-medium"
                     >
@@ -177,10 +195,10 @@ export default function SignupPage() {
                     <div className="mt-2 space-y-1.5">
                       <div className="flex gap-1 h-1.5 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
                         {[1, 2, 3, 4, 5].map((level) => (
-                          <div 
-                            key={level} 
+                          <div
+                            key={level}
                             className={`flex-1 h-full transition-colors ${
-                              strength >= level 
+                              strength >= level
                                 ? strength <= 2 ? 'bg-red-400' : strength <= 4 ? 'bg-amber-400' : 'bg-emerald-500'
                                 : 'bg-transparent'
                             }`}
@@ -245,11 +263,25 @@ export default function SignupPage() {
 
         <p className="text-center text-sm text-slate-500 dark:text-slate-400 mt-8">
           Already have an account?{" "}
-          <Link href="/login" className="text-[#16795A] font-semibold hover:underline">
+          <Link href={loginHref} className="text-[#16795A] font-semibold hover:underline">
             Sign in
           </Link>
         </p>
       </motion.div>
     </main>
+  );
+}
+
+export default function SignupPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="premium-page-wrapper">
+          <div className="premium-card h-96 animate-pulse" />
+        </main>
+      }
+    >
+      <SignupFormContent />
+    </Suspense>
   );
 }

@@ -1,12 +1,12 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { Suspense, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
 import { motion } from "framer-motion";
 import { createClient } from "@/lib/supabase/client";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
@@ -25,10 +25,30 @@ const formSchema = z.object({
   password: z.string().min(6, { message: "Password must be at least 6 characters." }),
 });
 
-export default function LoginPage() {
+function getSafeNextPath(rawNext: string | null, templateSlug: string | null): string | null {
+  if (rawNext && /^\/(?!\/|\\)/.test(rawNext) && !/[\r\n]/.test(rawNext)) {
+    return rawNext;
+  }
+  if (templateSlug) {
+    return `/plans/new?template=${encodeURIComponent(templateSlug)}`;
+  }
+  return null;
+}
+
+function LoginFormContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const supabase = createClient();
   const [isLoading, setIsLoading] = useState(false);
+
+  const safeNextParam = useMemo(
+    () => getSafeNextPath(searchParams.get("next"), searchParams.get("template")),
+    [searchParams]
+  );
+  const redirectTarget = safeNextParam ?? "/dashboard";
+  const signupHref = safeNextParam
+    ? `/signup?next=${encodeURIComponent(safeNextParam)}`
+    : "/signup";
 
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
@@ -51,14 +71,14 @@ export default function LoginPage() {
       return;
     }
 
-    router.push("/dashboard");
+    router.push(redirectTarget);
   }
 
   async function handleGoogleLogin() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(redirectTarget)}`,
       },
     });
 
@@ -160,7 +180,7 @@ export default function LoginPage() {
 
         <p className="text-center text-sm text-slate-500 dark:text-slate-400 mt-8">
           Don&apos;t have an account?{" "}
-          <Link href="/signup" className="text-[#16795A] font-semibold hover:underline">
+          <Link href={signupHref} className="text-[#16795A] font-semibold hover:underline">
             Sign up
           </Link>
         </p>
@@ -178,5 +198,19 @@ export default function LoginPage() {
         </div>
       </motion.div>
     </main>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="premium-page-wrapper">
+          <div className="premium-card h-96 animate-pulse" />
+        </main>
+      }
+    >
+      <LoginFormContent />
+    </Suspense>
   );
 }

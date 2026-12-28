@@ -1,3 +1,6 @@
+export const EXPENSE_CATEGORIES = ['Food', 'Stay', 'Transit', 'Activity', 'Other'] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
+
 export type Expense = {
   id: string;
   plan_id: string;
@@ -20,10 +23,50 @@ export type Settlement = {
   amount: number;
 };
 
+const CATEGORY_PATTERNS: Array<{ category: ExpenseCategory; pattern: RegExp }> = [
+  {
+    category: 'Stay',
+    pattern: /\b(hotel|hostel|airbnb|ryokan|resort|motel|villa|apartment|lodge|inn|cabin|stay|accommodation|lodging|suite|campsite|camping|room night)\b/i,
+  },
+  {
+    category: 'Transit',
+    pattern: /\b(flight|flights|airline|plane|train|rail|shinkansen|metro|subway|mrt|bus|coach|tram|ferry|boat|taxi|cab|uber|lyft|grab|ola|rickshaw|transfer|airport|shuttle|car rental|rental car|fuel|gas|petrol|diesel|parking|toll|transit|suica|pasmo|jr pass|oyster|metrocard|commute|rideshare)\b/i,
+  },
+  {
+    category: 'Food',
+    pattern: /\b(dinner|lunch|breakfast|brunch|meal|food|restaurant|cafe|coffee|matcha|ramen|sushi|pizza|pasta|burger|taco|tacos|bar|drink|drinks|pub|bakery|dessert|ice cream|gelato|snack|snacks|groceries|grocery|supermarket|bistro|izakaya|trattoria|tea|wine|beer|cocktail|cocktails|buffet|street food|dining)\b/i,
+  },
+  {
+    category: 'Activity',
+    pattern: /\b(ticket|tickets|museum|gallery|tour|temple|shrine|park|zoo|aquarium|show|concert|theater|theatre|cinema|movie|spa|onsen|hike|hiking|trek|diving|snorkel|surfing|ski|skiing|kayak|cruise|excursion|entry|entrance|admission|festival|attraction|experience|activity|guide|workshop|safari|theme park|universal|disney|pass)\b/i,
+  },
+];
+
+/**
+ * Infers an expense display category from its title without requiring a DB column.
+ */
+export function inferExpenseCategory(title: string): ExpenseCategory {
+  if (!title || typeof title !== 'string') return 'Other';
+  const normalized = title.trim();
+  if (!normalized) return 'Other';
+
+  for (const { category, pattern } of CATEGORY_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return category;
+    }
+  }
+  return 'Other';
+}
+
+function toCents(amount: number): number {
+  if (!Number.isFinite(amount)) return 0;
+  return Math.round(amount * 100);
+}
+
 export function calculateRawSplits(expenses: Expense[], members: Member[]): Settlement[] {
   if (members.length === 0) return [];
 
-  // balances[A][B] means A owes B this amount
+  // balances[A][B] means A owes B this amount (stored in exact float dollars until netted)
   const balances: Record<string, Record<string, number>> = {};
 
   // Initialize matrix
@@ -36,11 +79,11 @@ export function calculateRawSplits(expenses: Expense[], members: Member[]): Sett
 
   for (const expense of expenses) {
     const payer = expense.paid_by;
-    if (!balances[payer]) continue; // Payer might have left group, ignore or handle edge case
+    const expenseAmount = Number(expense.amount);
+    if (!balances[payer] || !Number.isFinite(expenseAmount) || expenseAmount <= 0) continue;
 
     if (expense.split_type === 'equal') {
-      const activeMembers = members.length;
-      const splitAmount = expense.amount / activeMembers;
+      const splitAmount = expenseAmount / members.length;
 
       for (const member of members) {
         if (member.user_id !== payer) {
@@ -50,35 +93,32 @@ export function calculateRawSplits(expenses: Expense[], members: Member[]): Sett
     } else if (expense.split_type === 'custom' && expense.split_details) {
       for (const [userId, amount] of Object.entries(expense.split_details)) {
         const numAmount = Number(amount);
-        if (userId !== payer && balances[userId] && numAmount > 0) {
+        if (userId !== payer && balances[userId] && Number.isFinite(numAmount) && numAmount > 0) {
           balances[userId][payer] += numAmount;
         }
       }
     }
   }
 
-  // Net the balances between each pair
+  // Net the balances between each pair in integer cents to avoid dust transfers
   const settlements: Settlement[] = [];
   const processed = new Set<string>();
 
   for (const m1 of members) {
     for (const m2 of members) {
       if (m1.user_id === m2.user_id) continue;
-      
+
       const pairKey1 = `${m1.user_id}-${m2.user_id}`;
       const pairKey2 = `${m2.user_id}-${m1.user_id}`;
 
       if (processed.has(pairKey1) || processed.has(pairKey2)) continue;
 
-      const m1OwesM2 = balances[m1.user_id][m2.user_id];
-      const m2OwesM1 = balances[m2.user_id][m1.user_id];
+      const netCents = toCents(balances[m1.user_id][m2.user_id] - balances[m2.user_id][m1.user_id]);
 
-      const net = m1OwesM2 - m2OwesM1;
-
-      if (net > 0.01) {
-        settlements.push({ from: m1.user_id, to: m2.user_id, amount: Number(net.toFixed(2)) });
-      } else if (net < -0.01) {
-        settlements.push({ from: m2.user_id, to: m1.user_id, amount: Number(Math.abs(net).toFixed(2)) });
+      if (netCents > 0) {
+        settlements.push({ from: m1.user_id, to: m2.user_id, amount: netCents / 100 });
+      } else if (netCents < 0) {
+        settlements.push({ from: m2.user_id, to: m1.user_id, amount: Math.abs(netCents) / 100 });
       }
 
       processed.add(pairKey1);
@@ -86,8 +126,7 @@ export function calculateRawSplits(expenses: Expense[], members: Member[]): Sett
     }
   }
 
-  // Filter out any tiny precision artifacts
-  return settlements.filter(s => s.amount > 0.01).sort((a, b) => b.amount - a.amount);
+  return settlements.sort((a, b) => b.amount - a.amount);
 }
 
 export function calculateSimplifiedSplits(expenses: Expense[], members: Member[]): Settlement[] {
@@ -101,47 +140,47 @@ export function calculateSimplifiedSplits(expenses: Expense[], members: Member[]
 
   for (const expense of expenses) {
     const payer = expense.paid_by;
-    if (netBalances[payer] === undefined) continue;
+    const expenseAmount = Number(expense.amount);
+    if (netBalances[payer] === undefined || !Number.isFinite(expenseAmount) || expenseAmount <= 0) {
+      continue;
+    }
 
     if (expense.split_type === 'equal') {
-      const activeMembers = members.length;
-      const splitAmount = expense.amount / activeMembers;
+      const splitAmount = expenseAmount / members.length;
 
-      netBalances[payer] += expense.amount;
+      netBalances[payer] += expenseAmount;
       for (const member of members) {
         netBalances[member.user_id] -= splitAmount;
       }
     } else if (expense.split_type === 'custom' && expense.split_details) {
-      netBalances[payer] += expense.amount;
+      netBalances[payer] += expenseAmount;
       for (const [userId, amount] of Object.entries(expense.split_details)) {
         const numAmount = Number(amount);
-        if (netBalances[userId] !== undefined && numAmount > 0) {
+        if (netBalances[userId] !== undefined && Number.isFinite(numAmount) && numAmount > 0) {
           netBalances[userId] -= numAmount;
         }
       }
     }
   }
 
-  // 2. Separate into debtors (net balance < 0) and creditors (net balance > 0)
-  const debtors: { user_id: string; balance: number }[] = [];
-  const creditors: { user_id: string; balance: number }[] = [];
+  // 2. Convert to integer cents and separate into debtors (< 0) and creditors (> 0)
+  const debtors: { user_id: string; cents: number }[] = [];
+  const creditors: { user_id: string; cents: number }[] = [];
 
   for (const [userId, balance] of Object.entries(netBalances)) {
-    const rounded = Number(balance.toFixed(4));
-    if (rounded < -0.01) {
-      debtors.push({ user_id: userId, balance: rounded });
-    } else if (rounded > 0.01) {
-      creditors.push({ user_id: userId, balance: rounded });
+    const cents = toCents(balance);
+    if (cents < 0) {
+      debtors.push({ user_id: userId, cents });
+    } else if (cents > 0) {
+      creditors.push({ user_id: userId, cents });
     }
   }
 
-  // 3. Settle debts greedily by matching largest debtor with largest creditor
+  // 3. Settle debts greedily in integer cents by matching largest debtor with largest creditor
   const settlements: Settlement[] = [];
 
-  // Sort debtors ascending (largest debt first, i.e., most negative)
-  // Sort creditors descending (largest credit first, i.e., most positive)
-  debtors.sort((a, b) => a.balance - b.balance);
-  creditors.sort((a, b) => b.balance - a.balance);
+  debtors.sort((a, b) => a.cents - b.cents);
+  creditors.sort((a, b) => b.cents - a.cents);
 
   let dIdx = 0;
   let cIdx = 0;
@@ -150,28 +189,23 @@ export function calculateSimplifiedSplits(expenses: Expense[], members: Member[]
     const debtor = debtors[dIdx];
     const creditor = creditors[cIdx];
 
-    const debtAmount = Math.abs(debtor.balance);
-    const creditAmount = creditor.balance;
+    const settledCents = Math.min(Math.abs(debtor.cents), creditor.cents);
 
-    const settledAmount = Math.min(debtAmount, creditAmount);
-
-    if (settledAmount > 0.01) {
+    if (settledCents > 0) {
       settlements.push({
         from: debtor.user_id,
         to: creditor.user_id,
-        amount: Number(settledAmount.toFixed(2))
+        amount: settledCents / 100,
       });
     }
 
-    // Update balances
-    debtor.balance += settledAmount;
-    creditor.balance -= settledAmount;
+    debtor.cents += settledCents;
+    creditor.cents -= settledCents;
 
-    // Advance index if settled
-    if (Math.abs(debtor.balance) < 0.01) {
+    if (debtor.cents >= 0) {
       dIdx++;
     }
-    if (Math.abs(creditor.balance) < 0.01) {
+    if (creditor.cents <= 0) {
       cIdx++;
     }
   }

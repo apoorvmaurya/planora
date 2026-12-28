@@ -179,7 +179,10 @@ export function AddExpenseModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data)
       })
-      if (!res.ok) throw new Error("Failed to add expense")
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null)
+        throw new Error(errBody?.error || "Failed to add expense")
+      }
       
       // Update local cache of expenses
       try {
@@ -192,13 +195,14 @@ export function AddExpenseModal({
         console.error("Updating local expenses cache failed:", err)
       }
 
+      toast.success("Expense added")
       setScannedItems(null)
       reset()
       onSuccess?.()
       onClose()
     } catch (err) {
       console.error(err)
-      toast.error("Failed to add expense")
+      toast.error(err instanceof Error ? err.message : "Failed to add expense")
     } finally {
       setIsSubmitting(false)
     }
@@ -227,7 +231,7 @@ export function AddExpenseModal({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-[425px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-3xl transition-all duration-500">
+      <DialogContent className="sm:max-w-[425px] max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-3xl transition-all duration-500">
         <DialogHeader>
           <DialogTitle className="text-xl font-bold text-slate-900 dark:text-white transition-colors duration-500">Add Expense</DialogTitle>
         </DialogHeader>
@@ -299,6 +303,7 @@ export function AddExpenseModal({
                           <button
                             type="button"
                             key={m.user.id}
+                            aria-pressed={isSelected}
                             onClick={() => toggleUserOnItem(itemIdx, m.user.id)}
                             className={`px-2 py-0.5 rounded text-[10px] font-extrabold border transition-all cursor-pointer ${
                               isSelected 
@@ -306,7 +311,7 @@ export function AddExpenseModal({
                                 : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-100'
                             }`}
                           >
-                            {m.user.full_name.split(' ')[0]}
+                            {(m.user.full_name || 'User').split(' ')[0]}
                           </button>
                         )
                       })}

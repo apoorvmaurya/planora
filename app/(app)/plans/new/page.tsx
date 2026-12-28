@@ -1,21 +1,60 @@
 "use client"
 
-import React, { useState, useEffect, useRef } from "react"
-import { useRouter } from "next/navigation"
+import React, { Suspense, useEffect, useMemo, useRef, useState } from "react"
+import { useRouter, useSearchParams } from "next/navigation"
 import { experimental_useObject as useObject } from "@ai-sdk/react"
 import { toast } from "sonner"
 import { AnimatePresence } from "framer-motion"
+import {
+  Calendar,
+  ListChecks,
+  Loader2,
+  MapPin,
+  Sparkles,
+  Users,
+  Wallet,
+  X,
+} from "lucide-react"
 import { createClient } from "@/lib/supabase/client"
 import { itineraryResponseSchema } from "@/lib/ai/prompts"
+import { getTemplateBySlug } from "@/lib/data/templates"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { PlanNewStepBasics } from "@/components/shared/PlanNewStepBasics"
 import { PlanNewStepPreferences } from "@/components/shared/PlanNewStepPreferences"
 import { PlanNewStepGeneration } from "@/components/shared/PlanNewStepGeneration"
 
-export default function NewPlanPage() {
+interface GroupOption {
+  id: string
+  name: string
+  description?: string | null
+  isAdmin?: boolean
+}
+
+function getDateOffsetIso(daysFromToday: number): string {
+  const date = new Date()
+  date.setUTCDate(date.getUTCDate() + daysFromToday)
+  return date.toISOString().split("T")[0]
+}
+
+function formatBudget(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount)
+  } catch {
+    return `${currency} ${amount.toLocaleString()}`
+  }
+}
+
+function NewPlanPageContent() {
   const router = useRouter()
-  const supabase = createClient()
+  const searchParams = useSearchParams()
+  const supabase = useMemo(() => createClient(), [])
   const [step, setStep] = useState(1)
-  const [groups, setGroups] = useState<any[]>([])
+  const [groups, setGroups] = useState<GroupOption[]>([])
 
   const [destinationQuery, setDestinationQuery] = useState("")
   const [destination, setDestination] = useState<any>(null)
@@ -38,21 +77,72 @@ export default function NewPlanPage() {
   const [generationError, setGenerationError] = useState<string | null>(null)
   const planIdRef = useRef<string | null>(null)
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search)
-      const urlGroupId = params.get("groupId")
-      if (urlGroupId) setGroupId(urlGroupId)
-    }
-  }, [])
+  const templateSlugParam = searchParams.get("template")
+  const urlGroupId = searchParams.get("groupId")
+  const selectedTemplate = useMemo(
+    () => (templateSlugParam ? getTemplateBySlug(templateSlugParam) : undefined),
+    [templateSlugParam]
+  )
+  const [templateDismissed, setTemplateDismissed] = useState(false)
+  const [templateStartDate, setTemplateStartDate] = useState(() => getDateOffsetIso(14))
+  const [templateGroupId, setTemplateGroupId] = useState("")
+  const [isCloningTemplate, setIsCloningTemplate] = useState(false)
 
   useEffect(() => {
-    async function fetchGroups() {
-      const { data } = await supabase.from("groups").select("id, name, description")
-      if (data) setGroups(data)
+    setTemplateDismissed(false)
+  }, [templateSlugParam])
+
+  useEffect(() => {
+    if (urlGroupId) {
+      setGroupId(urlGroupId)
+      setTemplateGroupId(urlGroupId)
     }
-    fetchGroups()
-  }, [])
+  }, [urlGroupId])
+
+  useEffect(() => {
+    let active = true
+    async function fetchGroups() {
+      const [{ data: groupsData }, { data: authData }] = await Promise.all([
+        supabase.from("groups").select("id, name, description"),
+        supabase.auth.getUser(),
+      ])
+
+      if (!active || !groupsData) return
+
+      const adminGroupIds = new Set<string>()
+      if (authData?.user) {
+        const { data: memberships } = await supabase
+          .from("group_members")
+          .select("group_id, role")
+          .eq("user_id", authData.user.id)
+          .eq("role", "admin")
+
+        memberships?.forEach((m: { group_id: string }) => adminGroupIds.add(m.group_id))
+      }
+
+      if (!active) return
+      setGroups(
+        groupsData.map((g: { id: string; name: string; description?: string | null }) => ({
+          ...g,
+          isAdmin: adminGroupIds.has(g.id),
+        }))
+      )
+    }
+
+    void fetchGroups()
+    return () => {
+      active = false
+    }
+  }, [supabase])
+
+  const adminGroups = useMemo(() => groups.filter((g) => g.isAdmin), [groups])
+
+  // Ensure a preselected non-admin groupId isn't submitted when cloning a template
+  useEffect(() => {
+    if (templateGroupId && adminGroups.length > 0 && !adminGroups.some((g) => g.id === templateGroupId)) {
+      setTemplateGroupId("")
+    }
+  }, [adminGroups, templateGroupId])
 
   // 50-second timeout guard against stuck streams
   useEffect(() => {
@@ -111,6 +201,61 @@ export default function NewPlanPage() {
 
   const todayStr = new Date().toISOString().split("T")[0]
 
+  const handleCloneTemplate = async () => {
+    if (!selectedTemplate) return
+
+    if (templateStartDate && templateStartDate < todayStr) {
+      toast.error("Start date cannot be in the past.")
+      return
+    }
+
+    setIsCloningTemplate(true)
+    try {
+      const payload: {
+        templateSlug: string
+        startDate?: string
+        groupId?: string
+      } = {
+        templateSlug: selectedTemplate.slug,
+      }
+
+      if (templateStartDate) {
+        payload.startDate = templateStartDate
+      }
+      if (templateGroupId && adminGroups.some((g) => g.id === templateGroupId)) {
+        payload.groupId = templateGroupId
+      }
+
+      const res = await fetch("/api/plans/from-template", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      })
+
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok || !data.planId) {
+        throw new Error(data.error || "Failed to clone template")
+      }
+
+      toast.success(`Cloned "${selectedTemplate.title}" into your workspace!`)
+      router.push(`/plans/${data.planId}`)
+    } catch (err: any) {
+      toast.error(err?.message || "Could not clone template. Please try again.")
+    } finally {
+      setIsCloningTemplate(false)
+    }
+  }
+
+  const handleDismissTemplate = () => {
+    setTemplateDismissed(true)
+    if (templateSlugParam) {
+      const params = new URLSearchParams(searchParams.toString())
+      params.delete("template")
+      const nextUrl = params.toString() ? `/plans/new?${params.toString()}` : "/plans/new"
+      router.replace(nextUrl, { scroll: false })
+    }
+  }
+
   const handleStep1Next = () => {
     if (startDate < todayStr) {
       toast.error("Start date cannot be in the past.")
@@ -144,7 +289,6 @@ export default function NewPlanPage() {
     setGenerationError(null)
 
     try {
-      // Reuse existing created planId if retrying, or create a new plan
       let planId = planIdRef.current
       if (!planId) {
         const createRes = await fetch("/api/plans/create", {
@@ -190,8 +334,159 @@ export default function NewPlanPage() {
     }
   }
 
+  const showTemplateBanner = Boolean(selectedTemplate && !templateDismissed && !isGenerating)
+
   return (
-    <div className="max-w-4xl mx-auto pb-20 px-4 sm:px-0">
+    <div className="max-w-4xl mx-auto pb-20 px-4 sm:px-0 space-y-6">
+      {showTemplateBanner && selectedTemplate && (
+        <section
+          aria-label="Clone selected trip template"
+          className="bg-white dark:bg-slate-900 rounded-3xl border border-[#16795A]/25 dark:border-[#16795A]/40 shadow-sm overflow-hidden transition-colors duration-500"
+        >
+          <div
+            className={`bg-gradient-to-tr ${selectedTemplate.gradient} px-6 sm:px-8 py-5 text-white flex items-start justify-between gap-4`}
+          >
+            <div className="space-y-1.5 min-w-0">
+              <div className="inline-flex items-center gap-1.5 bg-white/20 backdrop-blur-sm px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider">
+                <Sparkles className="w-3 h-3" aria-hidden="true" />
+                Template Ready to Clone
+              </div>
+              <h2 className="text-2xl font-extrabold tracking-tight truncate">
+                {selectedTemplate.title}
+              </h2>
+              <p className="text-sm text-white/90 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {selectedTemplate.destination}, {selectedTemplate.country}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissTemplate}
+              aria-label="Dismiss template preview"
+              className="p-2 rounded-full bg-white/15 hover:bg-white/25 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="p-6 sm:p-8 space-y-6">
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {selectedTemplate.summary}
+            </p>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <Calendar className="w-3 h-3" aria-hidden="true" /> Duration
+                </p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                  {selectedTemplate.days} Days
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <Wallet className="w-3 h-3" aria-hidden="true" /> Est. Budget
+                </p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                  {formatBudget(selectedTemplate.estimatedBudget, selectedTemplate.currency)}
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <ListChecks className="w-3 h-3" aria-hidden="true" /> Activities
+                </p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                  {selectedTemplate.activities.length} pre-built
+                </p>
+              </div>
+              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 p-3.5 border border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <MapPin className="w-3 h-3" aria-hidden="true" /> Destination
+                </p>
+                <p className="text-sm font-bold text-slate-900 dark:text-white mt-1 truncate">
+                  {selectedTemplate.country}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="template-start-date"
+                  className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300"
+                >
+                  Start Date (optional)
+                </label>
+                <Input
+                  id="template-start-date"
+                  type="date"
+                  min={todayStr}
+                  value={templateStartDate}
+                  onChange={(e) => setTemplateStartDate(e.target.value)}
+                  className="h-11 rounded-xl"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="template-group-select"
+                  className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5"
+                >
+                  <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                  Plan For
+                </label>
+                <select
+                  id="template-group-select"
+                  value={templateGroupId}
+                  onChange={(e) => setTemplateGroupId(e.target.value)}
+                  className="w-full h-11 rounded-xl border border-input bg-transparent px-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#16795A]/40"
+                >
+                  <option value="" className="bg-white dark:bg-slate-900">
+                    Solo Trip (just me)
+                  </option>
+                  {adminGroups.map((g) => (
+                    <option key={g.id} value={g.id} className="bg-white dark:bg-slate-900">
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={handleDismissTemplate}
+                className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-xl cursor-pointer"
+              >
+                Build from scratch with AI instead
+              </Button>
+              <Button
+                type="button"
+                disabled={isCloningTemplate}
+                onClick={() => void handleCloneTemplate()}
+                className="bg-[#16795A] hover:bg-[#115E46] text-white font-bold rounded-xl h-11 px-6 shadow-sm shadow-[#16795A]/25 cursor-pointer flex items-center gap-2"
+              >
+                {isCloningTemplate ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    Cloning Template...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-4 h-4" aria-hidden="true" />
+                    Clone Template Now
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )}
+
       {!isGenerating ? (
         <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800/80 shadow-sm p-8 transition-colors duration-500">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 pb-8 border-b border-slate-100 dark:border-slate-800 gap-4 transition-colors duration-500">
@@ -295,5 +590,19 @@ export default function NewPlanPage() {
         />
       )}
     </div>
+  )
+}
+
+export default function NewPlanPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="max-w-4xl mx-auto pb-20 px-4 sm:px-0">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-100 dark:border-slate-800/80 shadow-sm p-8 h-96 animate-pulse" />
+        </div>
+      }
+    >
+      <NewPlanPageContent />
+    </Suspense>
   )
 }

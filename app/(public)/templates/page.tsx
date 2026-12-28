@@ -2,149 +2,50 @@
 
 import React, { useState, useEffect, useCallback } from "react"
 import { motion } from "framer-motion"
-import { ArrowLeft, Clock, MapPin, Sparkles, Filter, ChevronRight, ChevronDown, ChevronUp, Copy, Check } from "lucide-react"
+import {
+  ArrowLeft,
+  Clock,
+  MapPin,
+  Sparkles,
+  Filter,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  ArrowRight,
+  Loader2,
+  ListChecks,
+} from "lucide-react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Footer } from "@/components/layout/Footer"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
+import { createClient } from "@/lib/supabase/client"
+import {
+  TRIP_TEMPLATES,
+  TEMPLATE_CATEGORIES,
+  type TemplateCategory,
+  type TripTemplate,
+} from "@/lib/data/templates"
 
-interface TemplateItem {
-  id: number
-  slug: string
-  title: string
-  desc: string
-  duration: string
-  location: string
-  tag: string
-  cost: string
-  gradient: string
-  days: string[]
-}
-
-const TEMPLATES: TemplateItem[] = [
-  {
-    id: 1,
-    slug: "tokyo-kyoto-explorer",
-    title: "Tokyo & Kyoto Explorer",
-    desc: "Immerse your crew in the contrast of high-tech neon lights and ancient bamboo groves. The ultimate Japan group itinerary.",
-    duration: "9 Days",
-    location: "Japan",
-    tag: "Cultural",
-    cost: "¥¥¥",
-    gradient: "from-rose-400 to-orange-500",
-    days: [
-      "Day 1: Arrival & Shibuya Crossing walking tour",
-      "Day 2: teamLab Borderless digital museum & sushi crawl",
-      "Day 3: Bullet train to Kyoto & Fushimi Inari gates",
-      "Day 4: Gion district historical teahouses walking tour"
-    ]
-  },
-  {
-    id: 2,
-    slug: "iceland-ring-road-odyssey",
-    title: "Iceland Ring Road Odyssey",
-    desc: "Drive past black sand beaches, thundering waterfalls, and active volcanoes in this rugged campervan road trip.",
-    duration: "7 Days",
-    location: "Iceland",
-    tag: "Roadtrip",
-    cost: "$$$$",
-    gradient: "from-blue-500 to-cyan-500",
-    days: [
-      "Day 1: Golden Circle geysers & Gullfoss waterfall",
-      "Day 2: Seljalandsfoss waterfall walk & black sand beach",
-      "Day 3: Glacier hiking in Skaftafell national park",
-      "Day 4: Glacier lagoon boat tour & diamond beach"
-    ]
-  },
-  {
-    id: 3,
-    slug: "goa-beachside-escapade",
-    title: "Goa Beachside Escapade",
-    desc: "Ditch the spreadsheets and dive into beach shacks, spice plantation tours, and private catamaran cruises.",
-    duration: "5 Days",
-    location: "India",
-    tag: "Relaxing",
-    cost: "$$",
-    gradient: "from-[#16795A] to-emerald-500",
-    days: [
-      "Day 1: Arrival & sunset beach bonfire at Vagator",
-      "Day 2: Historical fort exploration & seafood tour",
-      "Day 3: Spice plantation lunch & Dudhsagar waterfall trek",
-      "Day 4: Private catamaran sunset party cruise"
-    ]
-  },
-  {
-    id: 4,
-    slug: "backpacking-southeast-asia",
-    title: "Backpacking Southeast Asia",
-    desc: "A budget-friendly adventure through night markets, ancient temples, and limestone island bays.",
-    duration: "10 Days",
-    location: "Thailand & Vietnam",
-    tag: "Budget",
-    cost: "$",
-    gradient: "from-yellow-500 to-amber-600",
-    days: [
-      "Day 1: Bangkok Grand Palace & tuk-tuk street food tour",
-      "Day 2: Train to Chiang Mai & night bazaar shopping",
-      "Day 3: Halong Bay overnight cruise on traditional junk boat",
-      "Day 4: Hanoi old quarter historical walk & coffee tasting"
-    ]
-  },
-  {
-    id: 5,
-    slug: "amalfi-coast-dreamin",
-    title: "Amalfi Coast Dreamin'",
-    desc: "A gorgeous cliffside road trip passing pastel-colored villages, lemon groves, and historic coastal viewpoints.",
-    duration: "6 Days",
-    location: "Italy",
-    tag: "Roadtrip",
-    cost: "$$$$",
-    gradient: "from-purple-500 to-indigo-600",
-    days: [
-      "Day 1: Arrival in Naples & traditional pizza tour",
-      "Day 2: Drive along Amalfi cliffs to Positano",
-      "Day 3: Private yacht cruise around Capri island",
-      "Day 4: Hiking the Path of the Gods hiking route"
-    ]
-  },
-  {
-    id: 6,
-    slug: "patagonian-trekking-summit",
-    title: "Patagonian Trekking Summit",
-    desc: "A challenging backpacker trek past towering granite spires, blue glaciers, and crystal clear lakes.",
-    duration: "8 Days",
-    location: "Chile & Argentina",
-    tag: "Adventure",
-    cost: "$$$",
-    gradient: "from-emerald-600 to-teal-700",
-    days: [
-      "Day 1: Fly to El Calafate & Perito Moreno glacier view",
-      "Day 2: Bus to El Chaltén & Fitz Roy base camp trek",
-      "Day 3: Laguna de los Tres sunrise viewing climb",
-      "Day 4: Glacier trek on Viedma ice fields"
-    ]
+function formatBudget(amount: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      maximumFractionDigits: 0,
+    }).format(amount)
+  } catch {
+    return `${currency} ${amount.toLocaleString()}`
   }
-]
-
-const TAGS = ["All", "Adventure", "Relaxing", "Budget", "Roadtrip", "Cultural"]
-
-function formatTemplateSummary(template: TemplateItem): string {
-  return [
-    `${template.title} (${template.location} · ${template.duration})`,
-    template.desc,
-    "",
-    "Sample Itinerary:",
-    ...template.days.map((day) => `- ${day}`),
-  ].join("\n")
 }
 
 export default function TemplatesPage() {
   const router = useRouter()
   const [scrolled, setScrolled] = useState(false)
-  const [selectedTag, setSelectedTag] = useState("All")
-  const [expandedCardId, setExpandedCardId] = useState<number | null>(null)
-  const [copiedId, setCopiedId] = useState<number | null>(null)
+  const [selectedCategory, setSelectedCategory] = useState<"All" | TemplateCategory>("All")
+  const [expandedSlug, setExpandedSlug] = useState<string | null>(null)
+  const [openingSlug, setOpeningSlug] = useState<string | null>(null)
 
   const handleScroll = useCallback(() => {
     setScrolled(window.scrollY > 20)
@@ -155,51 +56,35 @@ export default function TemplatesPage() {
     return () => window.removeEventListener("scroll", handleScroll)
   }, [handleScroll])
 
-  const handleUseTemplate = async (template: TemplateItem) => {
-    setCopiedId(template.id)
-    const summary = formatTemplateSummary(template)
-    let copied = false
+  const handleUseTemplate = async (template: TripTemplate) => {
+    setOpeningSlug(template.slug)
+    const targetPath = `/plans/new?template=${encodeURIComponent(template.slug)}`
 
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(summary)
-        copied = true
-      } catch {
-        copied = false
+    try {
+      const supabase = createClient()
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+
+      if (user) {
+        router.push(targetPath)
+      } else {
+        router.push(`/login?next=${encodeURIComponent(targetPath)}`)
       }
+    } catch {
+      toast.error("Unable to check sign-in status. Redirecting to login...")
+      router.push(`/login?next=${encodeURIComponent(targetPath)}`)
+    } finally {
+      setOpeningSlug(null)
     }
-
-    if (!copied && typeof document !== "undefined") {
-      try {
-        const textarea = document.createElement("textarea")
-        textarea.value = summary
-        textarea.style.position = "fixed"
-        textarea.style.opacity = "0"
-        document.body.appendChild(textarea)
-        textarea.focus()
-        textarea.select()
-        copied = document.execCommand("copy")
-        document.body.removeChild(textarea)
-      } catch {
-        copied = false
-      }
-    }
-
-    if (copied) {
-      toast.success("Template copied to clipboard! Taking you to login...")
-    } else {
-      toast.info("Opening login with your selected template...")
-    }
-
-    router.push(`/login?template=${encodeURIComponent(template.slug)}`)
   }
 
-  const togglePreview = (id: number) => {
-    setExpandedCardId((prev) => (prev === id ? null : id))
+  const togglePreview = (slug: string) => {
+    setExpandedSlug((prev) => (prev === slug ? null : slug))
   }
 
-  const filteredTemplates = TEMPLATES.filter(
-    (t) => selectedTag === "All" || t.tag === selectedTag
+  const filteredTemplates = TRIP_TEMPLATES.filter(
+    (t) => selectedCategory === "All" || t.category === selectedCategory
   )
 
   return (
@@ -207,7 +92,10 @@ export default function TemplatesPage() {
       {/* Background Fluid Bubbles */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden opacity-20 dark:opacity-30">
         <div className="glass-bubble bubble-anim-1 w-32 h-32 top-10 left-[10%]" />
-        <div className="glass-bubble bubble-anim-2 w-24 h-24 bottom-20 right-[15%]" style={{ animationDelay: "-6s" }} />
+        <div
+          className="glass-bubble bubble-anim-2 w-24 h-24 bottom-20 right-[15%]"
+          style={{ animationDelay: "-6s" }}
+        />
       </div>
 
       {/* Floating Island Navbar */}
@@ -224,11 +112,17 @@ export default function TemplatesPage() {
             scrolled ? "glass-nav-scrolled" : "glass-nav-unscrolled"
           }`}
         >
-          <Link href="/" className="flex items-center gap-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors duration-200 group text-sm font-semibold">
+          <Link
+            href="/"
+            className="flex items-center gap-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors duration-200 group text-sm font-semibold"
+          >
             <ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
             Back to Home
           </Link>
-          <Link href="/" className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <Link
+            href="/"
+            className="text-xl font-bold tracking-tight text-slate-900 dark:text-white"
+          >
             Plan<span className="text-[#16795A]">ora</span>
           </Link>
         </motion.div>
@@ -236,7 +130,6 @@ export default function TemplatesPage() {
 
       {/* Main Templates Hub */}
       <main className="z-10 flex-1 max-w-6xl mx-auto w-full px-6 pt-32 pb-24">
-        
         {/* Header */}
         <section className="text-center max-w-2xl mx-auto mb-16 space-y-6">
           <motion.div
@@ -261,31 +154,35 @@ export default function TemplatesPage() {
             transition={{ delay: 0.2 }}
             className="text-slate-500 dark:text-slate-400 text-lg leading-relaxed"
           >
-            Don&apos;t build your trip from scratch. Start with beautiful, group-tested itineraries and customize them to fit your crew&apos;s schedule.
+            Don&apos;t build your trip from scratch. Start with beautiful, group-tested
+            itineraries and clone them into your workspace in one click.
           </motion.p>
         </section>
 
         {/* Filters */}
-        <section aria-label="Filter templates by category" className="flex flex-wrap gap-2 items-center justify-center mb-12">
+        <section
+          aria-label="Filter templates by category"
+          className="flex flex-wrap gap-2 items-center justify-center mb-12"
+        >
           <div className="flex items-center gap-2 text-slate-400 font-bold text-xs uppercase tracking-wider mr-2">
             <Filter className="w-3.5 h-3.5" aria-hidden="true" />
             Filters:
           </div>
-          {TAGS.map((tag) => {
-            const isSelected = selectedTag === tag
+          {TEMPLATE_CATEGORIES.map((category) => {
+            const isSelected = selectedCategory === category
             return (
               <button
-                key={tag}
+                key={category}
                 type="button"
                 aria-pressed={isSelected}
-                onClick={() => setSelectedTag(tag)}
+                onClick={() => setSelectedCategory(category)}
                 className={`px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition-all border cursor-pointer ${
                   isSelected
                     ? "bg-[#16795A] border-[#16795A] text-white shadow shadow-[#16795A]/25"
                     : "bg-white/40 dark:bg-slate-900/30 border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
                 }`}
               >
-                {tag}
+                {category}
               </button>
             )
           })}
@@ -296,29 +193,39 @@ export default function TemplatesPage() {
           aria-live="polite"
           className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8"
         >
-          {filteredTemplates.map((temp) => {
-            const isExpanded = expandedCardId === temp.id
+          {filteredTemplates.map((template) => {
+            const isExpanded = expandedSlug === template.slug
+            const isOpening = openingSlug === template.slug
+            const previewActivities = template.activities.slice(0, 6)
+
             return (
               <article
-                key={temp.id}
-                data-template-tag={temp.tag}
+                key={template.slug}
+                data-template-tag={template.category}
                 className="bg-white/70 dark:bg-slate-900/60 backdrop-blur-xl border border-slate-200/50 dark:border-slate-800/80 rounded-3xl overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col justify-between min-h-[26rem] relative"
               >
                 {/* Header Background */}
-                <div className={`h-36 bg-gradient-to-tr ${temp.gradient} p-6 flex flex-col justify-between text-white relative`}>
+                <div
+                  className={`h-36 bg-gradient-to-tr ${template.gradient} p-6 flex flex-col justify-between text-white relative`}
+                >
                   <div className="flex justify-between items-start">
                     <span className="bg-white/20 backdrop-blur-md text-[10px] font-bold tracking-widest uppercase px-2.5 py-1 rounded-md border border-white/10">
-                      {temp.tag}
+                      {template.category}
                     </span>
-                    <span className="text-sm font-extrabold tracking-wide" aria-label={`Budget tier ${temp.cost.length} out of 4`}>
-                      {temp.cost}
+                    <span
+                      className="text-sm font-extrabold tracking-wide"
+                      aria-label={`Budget tier ${template.budgetLevel}`}
+                    >
+                      {template.budgetLevel}
                     </span>
                   </div>
                   <div className="space-y-1">
                     <span className="text-xs text-white/90 font-semibold flex items-center gap-1">
-                      <MapPin className="w-3 h-3" aria-hidden="true" /> {temp.location}
+                      <MapPin className="w-3 h-3" aria-hidden="true" /> {template.country}
                     </span>
-                    <h2 className="font-extrabold text-xl leading-tight truncate">{temp.title}</h2>
+                    <h2 className="font-extrabold text-xl leading-tight truncate">
+                      {template.title}
+                    </h2>
                   </div>
                 </div>
 
@@ -326,26 +233,52 @@ export default function TemplatesPage() {
                 <div className="p-6 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-4">
                     <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {temp.desc}
+                      {template.summary}
                     </p>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
-                      <Clock className="w-3.5 h-3.5" aria-hidden="true" /> {temp.duration} duration
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="w-3.5 h-3.5" aria-hidden="true" /> {template.days} Days
+                      </span>
+                      <span className="inline-flex items-center gap-1.5">
+                        <ListChecks className="w-3.5 h-3.5" aria-hidden="true" />{" "}
+                        {template.activities.length} activities
+                      </span>
+                      <span className="text-slate-700 dark:text-slate-200 font-bold">
+                        ~{formatBudget(template.estimatedBudget, template.currency)}
+                      </span>
                     </div>
 
                     {isExpanded && (
                       <div
-                        id={`template-preview-${temp.id}`}
+                        id={`template-preview-${template.slug}`}
                         className="space-y-2 text-xs text-slate-600 dark:text-slate-300 pt-3 border-t border-slate-100 dark:border-slate-800"
                       >
                         <span className="font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest block">
-                          Snippet Itinerary
+                          Sample Itinerary Highlights
                         </span>
-                        {temp.days.map((day, idx) => (
-                          <div key={idx} className="flex items-start gap-1.5 font-medium leading-relaxed">
-                            <ChevronRight className="w-3.5 h-3.5 text-[#16795A] shrink-0 mt-0.5" aria-hidden="true" />
-                            <span>{day}</span>
+                        {previewActivities.map((activity, idx) => (
+                          <div
+                            key={`${activity.day_number}-${activity.time_of_day}-${idx}`}
+                            className="flex items-start gap-1.5 font-medium leading-relaxed"
+                          >
+                            <ChevronRight
+                              className="w-3.5 h-3.5 text-[#16795A] shrink-0 mt-0.5"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              <strong className="text-slate-800 dark:text-slate-200">
+                                Day {activity.day_number}:
+                              </strong>{" "}
+                              {activity.title}
+                            </span>
                           </div>
                         ))}
+                        {template.activities.length > previewActivities.length && (
+                          <p className="text-[11px] text-slate-400 pt-1">
+                            + {template.activities.length - previewActivities.length} more
+                            planned activities included when you clone.
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -355,8 +288,8 @@ export default function TemplatesPage() {
                     <button
                       type="button"
                       aria-expanded={isExpanded}
-                      aria-controls={`template-preview-${temp.id}`}
-                      onClick={() => togglePreview(temp.id)}
+                      aria-controls={`template-preview-${template.slug}`}
+                      onClick={() => togglePreview(template.slug)}
                       className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-[#16795A] dark:hover:text-teal-400 transition-colors cursor-pointer py-2"
                     >
                       {isExpanded ? (
@@ -374,18 +307,19 @@ export default function TemplatesPage() {
 
                     <Button
                       type="button"
-                      onClick={() => void handleUseTemplate(temp)}
+                      disabled={isOpening}
+                      onClick={() => void handleUseTemplate(template)}
                       className="bg-[#16795A]/10 text-[#16795A] hover:bg-[#16795A] hover:text-white rounded-xl h-10 px-4 border-0 font-bold flex items-center gap-2 cursor-pointer transition-all duration-300 text-xs sm:text-sm"
                     >
-                      {copiedId === temp.id ? (
+                      {isOpening ? (
                         <>
-                          <Check className="w-4 h-4" aria-hidden="true" />
+                          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                           Opening...
                         </>
                       ) : (
                         <>
-                          <Copy className="w-4 h-4" aria-hidden="true" />
                           Use Template
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
                         </>
                       )}
                     </Button>
@@ -395,7 +329,6 @@ export default function TemplatesPage() {
             )
           })}
         </section>
-
       </main>
 
       <Footer />

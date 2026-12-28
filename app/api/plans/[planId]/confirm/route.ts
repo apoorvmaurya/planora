@@ -1,10 +1,11 @@
-import { NextResponse } from "next/server"
+import { after, NextResponse } from "next/server"
+import { createClient as createAdminClient } from "@supabase/supabase-js"
 import { createClient } from "@/lib/supabase/server"
 import { sendPushNotification } from "@/lib/push/vapid"
 import { getPlanAccess } from "@/lib/security/access"
 
 export async function POST(
-  req: Request,
+  _req: Request,
   { params }: { params: Promise<{ planId: string }> }
 ) {
   const { planId } = await params;
@@ -44,34 +45,49 @@ export async function POST(
 
       if (members && members.length > 0) {
         const userIds = members.map(m => m.user_id)
-        
-        const { data: subscriptions } = await supabase
-          .from("push_subscriptions")
-          .select("*")
-          .in("user_id", userIds)
+        const adminSupabase = createAdminClient(
+          process.env.NEXT_PUBLIC_SUPABASE_URL!,
+          process.env.SUPABASE_SERVICE_ROLE_KEY!,
+          { auth: { autoRefreshToken: false, persistSession: false } }
+        )
 
-        if (subscriptions && subscriptions.length > 0) {
-          const payload = {
-            title: "Plan Confirmed! 🎉",
-            body: `The trip to ${plan.destination_name} is officially locked in! Pack your bags!`,
-            icon: "/icon-192.png",
-            data: { url: `/plans/${plan.id}` }
+        after(async () => {
+          try {
+            const { data: subscriptions, error: subError } = await adminSupabase
+              .from("push_subscriptions")
+              .select("*")
+              .in("user_id", userIds)
+
+            if (subError) {
+              console.error("Failed to fetch group push subscriptions:", subError)
+              return
+            }
+
+            if (subscriptions && subscriptions.length > 0) {
+              const payload = {
+                title: "Plan Confirmed! 🎉",
+                body: `The trip to ${plan.destination_name} is officially locked in! Pack your bags!`,
+                icon: "/icon-192x192.png",
+                data: { url: `/plans/${plan.id}` }
+              }
+
+              const pushPromises = subscriptions.map(sub =>
+                sendPushNotification(sub.subscription, payload)
+                  .catch(err => console.error(`Failed to push to user ${sub.user_id}:`, err))
+              )
+
+              await Promise.allSettled(pushPromises)
+            }
+          } catch (pushErr) {
+            console.error("Confirmation push dispatch error:", pushErr)
           }
-
-          const pushPromises = subscriptions.map(sub => 
-            sendPushNotification(sub.subscription, payload)
-              .catch(err => console.error(`Failed to push to user ${sub.user_id}:`, err))
-          )
-          
-          // Fire and forget so we don't block the response
-          Promise.allSettled(pushPromises)
-        }
+        })
       }
     }
 
     return NextResponse.json({ success: true })
-  } catch (error: any) {
+  } catch (error) {
     console.error("Confirmation error:", error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: "Failed to confirm plan" }, { status: 500 })
   }
 }

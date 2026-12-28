@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
 import { getPlanAccess } from "@/lib/security/access"
+import { expenseCreateSchema, parseJsonBody } from "@/lib/validations/api"
 
 export async function GET(request: Request, { params }: { params: Promise<{ planId: string }> }) {
   const { planId } = await params;
@@ -20,7 +21,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ plan
     .eq('plan_id', planId)
     .order('created_at', { ascending: false })
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    console.error("Fetch expenses error:", error)
+    return NextResponse.json({ error: "Failed to load expenses" }, { status: 500 })
+  }
   return NextResponse.json({ expenses: data })
 }
 
@@ -34,12 +38,20 @@ export async function POST(request: Request, { params }: { params: Promise<{ pla
   if (!isAuthorized) return NextResponse.json({ error: "Access denied" }, { status: 403 })
 
   try {
-    const body = await request.json()
-    const { title, amount, paid_by, split_type, split_details } = body
-
-    if (!title || !amount || !paid_by || !split_type) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 })
+    const jsonResult = await parseJsonBody(request)
+    if (!jsonResult.ok) {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
     }
+
+    const parsed = expenseCreateSchema.safeParse(jsonResult.data)
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: parsed.error.issues[0]?.message || "Invalid expense payload" },
+        { status: 400 }
+      )
+    }
+
+    const { title, amount, paid_by, split_type, split_details } = parsed.data
 
     const { data, error } = await supabase
       .from('plan_expenses')
@@ -49,7 +61,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ pla
         amount,
         paid_by,
         split_type,
-        split_details
+        split_details: split_details ?? null,
       })
       .select()
       .single()
@@ -57,7 +69,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ pla
     if (error) throw error
 
     return NextResponse.json({ expense: data })
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+  } catch (err) {
+    console.error("Create expense error:", err)
+    return NextResponse.json({ error: "Failed to create expense" }, { status: 500 })
   }
 }

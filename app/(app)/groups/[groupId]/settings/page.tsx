@@ -112,15 +112,14 @@ export default function GroupSettingsPage() {
       if (coverFile) {
         const fileExt = coverFile.name.split(".").pop()
         const fileName = `${groupId}-${Date.now()}.${fileExt}`
-        const filePath = `group-covers/${fileName}`
 
         const { error: uploadError } = await supabase.storage
-          .from("group-assets")
-          .upload(filePath, coverFile, { upsert: true })
+          .from("group-covers")
+          .upload(fileName, coverFile, { upsert: true })
 
         if (uploadError) throw uploadError
 
-        const { data } = supabase.storage.from("group-assets").getPublicUrl(filePath)
+        const { data } = supabase.storage.from("group-covers").getPublicUrl(fileName)
         cover_image_url = data.publicUrl
       }
 

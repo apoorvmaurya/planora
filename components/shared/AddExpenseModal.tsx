@@ -55,7 +55,6 @@ export function AddExpenseModal({
   onSuccess?: () => void;
 }) {
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [isScanning, setIsScanning] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
   
   // Interactive receipt splits state
@@ -95,9 +94,9 @@ export function AddExpenseModal({
             // Adjust last person's share to prevent rounding errors
             const sumShares = share * (item.selectedUsers.length - 1)
             const lastShare = parseFloat((item.cost - sumShares).toFixed(2))
-            memberTotals[userId] = parseFloat((memberTotals[userId] + lastShare).toFixed(2))
+            memberTotals[userId] = parseFloat(((memberTotals[userId] ?? 0) + lastShare).toFixed(2))
           } else {
-            memberTotals[userId] = parseFloat((memberTotals[userId] + share).toFixed(2))
+            memberTotals[userId] = parseFloat(((memberTotals[userId] ?? 0) + share).toFixed(2))
           }
         })
       }
@@ -119,53 +118,6 @@ export function AddExpenseModal({
     }
     setScannedItems(nextItems)
     recalculateSplits(nextItems)
-  }
-
-  const handleScanReceipt = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-
-    setIsScanning(true)
-    setScanError(null)
-
-    const formData = new FormData()
-    formData.append("file", file)
-
-    try {
-      const res = await fetch(`/api/plans/${planId}/expenses/scan`, {
-        method: "POST",
-        body: formData,
-      })
-
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to scan receipt")
-      }
-
-      const receipt = data.receipt
-      if (receipt) {
-        setValue("title", receipt.merchant || "Receipt Expense")
-        setValue("amount", receipt.total || 0)
-
-        if (Array.isArray(receipt.suggestedSplits) && receipt.suggestedSplits.length > 0) {
-          const formatted = receipt.suggestedSplits.map((item: any) => ({
-            itemName: item.itemName || "Item",
-            cost: parseFloat(item.cost) || 0,
-            selectedUsers: []
-          }))
-          setScannedItems(formatted)
-        } else {
-          setScannedItems(null)
-        }
-      }
-    } catch (err: any) {
-      console.error(err)
-      setScanError(err.message || "An unexpected error occurred while scanning.")
-    } finally {
-      setIsScanning(false)
-      // reset file input
-      e.target.value = ""
-    }
   }
 
   const handleLoadSampleReceipt = () => {
@@ -281,48 +233,33 @@ export function AddExpenseModal({
         </DialogHeader>
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 mt-4">
           {/* AI Scan Receipt Section */}
-          <div className="bg-emerald-50/50 dark:bg-emerald-950/20 p-4 rounded-xl border border-dashed border-emerald-200 dark:border-emerald-800/60 text-center relative overflow-hidden transition-colors duration-500">
+          <div className="bg-amber-50/60 dark:bg-amber-950/20 p-4 rounded-xl border border-dashed border-amber-200 dark:border-amber-800/60 text-center relative overflow-hidden transition-colors duration-500">
             <div className="flex flex-col items-center justify-center space-y-2">
-              <div className="p-2.5 bg-emerald-100/80 dark:bg-emerald-900/60 rounded-full text-emerald-700 dark:text-emerald-400 animate-pulse transition-colors duration-500">
-                <Sparkles className="w-5 h-5" />
+              <div className="p-2.5 bg-amber-100/80 dark:bg-amber-900/50 rounded-full text-amber-700 dark:text-amber-400 transition-colors duration-500">
+                <Camera className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="text-sm font-semibold text-emerald-950 dark:text-emerald-350 transition-colors duration-500">AI Receipt Scanner</h4>
-                <p className="text-xs text-emerald-600/80 dark:text-emerald-400/80 mt-0.5 font-normal transition-colors duration-500">Upload or take a photo to pre-fill expense details instantly</p>
+                <div className="flex items-center justify-center gap-2">
+                  <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100 transition-colors duration-500">AI Receipt Scanner</h4>
+                  <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-200/80 text-amber-900 dark:bg-amber-900/60 dark:text-amber-300">
+                    Temporarily Paused
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 font-normal transition-colors duration-500">
+                  Live receipt OCR is currently unavailable while we upgrade our vision provider. Enter details below or try the sample receipt splitter.
+                </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 mt-2.5">
-                <label className="cursor-pointer">
-                  <input 
-                    type="file" 
-                    accept="image/*" 
-                    className="hidden" 
-                    onChange={handleScanReceipt} 
-                    disabled={isScanning || isSubmitting} 
-                  />
-                  <div className="inline-flex items-center justify-center h-9 px-4 rounded-lg bg-[#16795A] hover:bg-[#115E46] text-white font-medium text-sm transition duration-150 disabled:opacity-50 cursor-pointer shadow-sm hover:shadow">
-                    {isScanning ? (
-                      <>
-                        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                        Analyzing with AI...
-                      </>
-                    ) : (
-                      <>
-                        <Camera className="w-4 h-4 mr-2" />
-                        Scan Receipt
-                      </>
-                    )}
-                  </div>
-                </label>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   onClick={handleLoadSampleReceipt}
-                  disabled={isScanning || isSubmitting}
-                  className="h-9 px-3 text-xs font-medium border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/40"
+                  disabled={isSubmitting}
+                  className="h-9 px-3.5 text-xs font-semibold border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5 mr-1.5 text-emerald-600 dark:text-emerald-400" />
-                  Load Sample
+                  Try Sample Receipt
                 </Button>
               </div>
             </div>

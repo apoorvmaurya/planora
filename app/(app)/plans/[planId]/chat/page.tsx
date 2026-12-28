@@ -1,6 +1,6 @@
 "use client"
 
-import React, { useEffect, useRef, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import { useParams } from "next/navigation"
 import { useChat } from "@ai-sdk/react"
 import { DefaultChatTransport } from "ai"
@@ -8,7 +8,7 @@ import { motion, AnimatePresence } from "framer-motion"
 import {
   Sparkles, Send, ArrowLeft, Bot, User, Wrench,
   Plus, Pencil, Trash2, ArrowLeftRight, CheckCircle2,
-  AlertCircle, Loader2
+  AlertCircle, Loader2, RotateCcw
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import Link from "next/link"
@@ -16,55 +16,64 @@ import { createClient } from "@/lib/supabase/client"
 import { MarkdownText } from "@/components/shared/MarkdownText"
 import { Breadcrumb } from "@/components/shared/Breadcrumb"
 
-/* ── tool name → friendly label & icon mapping ── */
-const toolMeta: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
-  add_item:   { label: "Adding to itinerary",    icon: <Plus className="w-4 h-4" />,             color: "text-emerald-600" },
-  edit_item:  { label: "Editing itinerary item",  icon: <Pencil className="w-4 h-4" />,           color: "text-blue-600" },
-  delete_item:{ label: "Removing from itinerary", icon: <Trash2 className="w-4 h-4" />,            color: "text-red-500" },
-  swap_items: { label: "Swapping itinerary items", icon: <ArrowLeftRight className="w-4 h-4" />,   color: "text-violet-600" },
+type ToolPartLike = {
+  type: string
+  toolCallId?: string
+  toolName?: string
+  state?: string
+  input?: Record<string, any>
+  output?: Record<string, any>
+  errorText?: string
 }
 
-/* ── extract a human-friendly tool name from part.type like "tool-add_item" ── */
-function getToolName(partType: string): string {
-  return partType.replace(/^tool-/, "")
+/* ── tool name → friendly label & icon mapping ── */
+const toolMeta: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
+  add_item:              { label: "Adding to itinerary",     icon: <Plus className="w-4 h-4" />,           color: "text-emerald-600" },
+  edit_item:             { label: "Editing itinerary item",  icon: <Pencil className="w-4 h-4" />,         color: "text-blue-600" },
+  delete_item:           { label: "Removing from itinerary", icon: <Trash2 className="w-4 h-4" />,         color: "text-red-500" },
+  swap_items:            { label: "Swapping itinerary items", icon: <ArrowLeftRight className="w-4 h-4" />, color: "text-violet-600" },
+  bulk_update_itinerary: { label: "AI Bulk Update",          icon: <Sparkles className="w-4 h-4" />,       color: "text-[#16795A]" },
+}
+
+function isToolPart(part: { type: string }): part is ToolPartLike {
+  return part.type.startsWith("tool-") || part.type === "dynamic-tool"
+}
+
+function resolveToolName(part: ToolPartLike): string {
+  if (part.type === "dynamic-tool" && part.toolName) return part.toolName
+  return part.type.replace(/^tool-/, "")
 }
 
 export default function PlanChatPage() {
   const params = useParams()
   const planId = params.planId as string
-  const supabase = createClient()
+  const supabase = useMemo(() => createClient(), [])
   const [planName, setPlanName] = useState("Trip Itinerary")
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const lastPromptRef = useRef<string | null>(null)
+  const sentInitialPromptRef = useRef(false)
 
   useEffect(() => {
     supabase.from('plans').select('title').eq('id', planId).single().then(({ data }) => {
       if (data?.title) setPlanName(data.title)
     })
-  }, [planId])
+  }, [planId, supabase])
 
   /* ── transport: tells useChat where to POST ── */
-  const [transport] = useState(
-    () => new DefaultChatTransport({ api: `/api/plans/${planId}/chat` })
+  const transport = useMemo(
+    () => new DefaultChatTransport({ api: `/api/plans/${planId}/chat` }),
+    [planId]
   )
 
-  const { messages, sendMessage, status, setMessages } = useChat({
+  const { messages, sendMessage, status } = useChat({
     transport,
     onError: (err) => {
       console.error("Chat error:", err)
-      const errorMsg = err.message || "An error occurred. Please try again."
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: Math.random().toString(),
-          role: "assistant",
-          content: errorMsg,
-          createdAt: new Date(),
-          parts: [{ type: "text", text: errorMsg }]
-        }
-      ])
+      setErrorMsg(err.message || "An error occurred. Please try again.")
     }
   })
 
-  /* ── local input state (useChat v4 no longer manages this) ── */
+  /* ── local input state ── */
   const [input, setInput] = useState("")
   const endRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -72,21 +81,45 @@ export default function PlanChatPage() {
   const isLoading = status === "streaming" || status === "submitted"
 
   useEffect(() => {
+    if (sentInitialPromptRef.current) return
+    const promptParam = new URLSearchParams(window.location.search).get("prompt")?.trim()
+    if (promptParam) {
+      sentInitialPromptRef.current = true
+      lastPromptRef.current = promptParam
+      setErrorMsg(null)
+      void sendMessage({ text: promptParam })
+    }
+  }, [sendMessage])
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" })
   }, [messages, status])
+
+  const submitPrompt = async (text: string) => {
+    const trimmed = text.trim()
+    if (!trimmed || isLoading) return
+    setErrorMsg(null)
+    lastPromptRef.current = trimmed
+    await sendMessage({ text: trimmed })
+  }
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault()
     const text = input.trim()
     if (!text || isLoading) return
     setInput("")
-    await sendMessage({ text })
+    await submitPrompt(text)
     inputRef.current?.focus()
   }
 
   const handleSuggestion = async (text: string) => {
-    if (isLoading) return
-    await sendMessage({ text })
+    await submitPrompt(text)
+  }
+
+  const handleRetry = async () => {
+    if (lastPromptRef.current && !isLoading) {
+      await submitPrompt(lastPromptRef.current)
+    }
   }
 
   const suggestions = [
@@ -135,6 +168,31 @@ export default function PlanChatPage() {
           )}
         </AnimatePresence>
       </div>
+
+      {/* ── Error Banner ── */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="mb-3 p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 flex items-start gap-3 text-sm text-red-700 dark:text-red-300"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0">
+            <p className="font-semibold">Unable to complete request</p>
+            <p className="text-xs opacity-90 mt-0.5 break-words">{errorMsg}</p>
+          </div>
+          {lastPromptRef.current && (
+            <button
+              type="button"
+              onClick={handleRetry}
+              disabled={isLoading}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-red-100 hover:bg-red-200 dark:bg-red-900/50 dark:hover:bg-red-900/70 shrink-0 cursor-pointer disabled:opacity-50"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {/* ── Chat body ── */}
       <div className="flex-1 bg-white dark:bg-slate-950 border border-slate-100 dark:border-slate-800 rounded-3xl shadow-sm overflow-hidden flex flex-col">
@@ -211,55 +269,56 @@ export default function PlanChatPage() {
                     )
                   }
 
-                  /* ── Vercel AI SDK v4 Tool invocation part ── */
-                  if (part.type === "tool-invocation") {
-                    const toolInvocation = (part as any).toolInvocation
-                    if (!toolInvocation) return null
-
-                    const { state, toolName, args, result } = toolInvocation
+                  /* ── Vercel AI SDK v6 Tool part ── */
+                  if (isToolPart(part)) {
+                    const toolName = resolveToolName(part)
+                    const { state, input: toolInput, output } = part
                     const meta = toolMeta[toolName] || {
                       label: toolName.replace(/_/g, " "),
                       icon: <Wrench className="w-4 h-4" />,
                       color: "text-slate-600",
                     }
 
-                    const isRunning = state === "partial-call" || state === "call"
-                    const isDone = state === "result"
-                    const isError = isDone && result && (result.error || result.success === false)
+                    const isRunning = state === "input-streaming" || state === "input-available"
+                    const isDone = state === "output-available"
+                    const isOutputError = state === "output-error"
+                    const isError = isOutputError || (isDone && output && (output.error || output.success === false))
 
-                    // Friendly detail summaries based on tool type & arguments
                     let detailsText = ""
                     if (isRunning) {
-                      if (toolName === "add_item" && args?.title) {
-                        detailsText = `Creating "${args.title}"...`
+                      if (toolName === "add_item" && toolInput?.title) {
+                        detailsText = `Creating "${toolInput.title}"...`
                       } else {
                         detailsText = "Updating your itinerary..."
                       }
+                    } else if (isOutputError) {
+                      detailsText = part.errorText || "Could not complete this change."
                     } else if (isDone) {
                       if (isError) {
-                        detailsText = result?.error || "Could not complete this change."
+                        detailsText = output?.error || "Could not complete this change."
+                      } else if (toolName === "add_item") {
+                        const itemTitle = output?.item?.title || toolInput?.title || "activity"
+                        const time = output?.item?.time_of_day || toolInput?.time_of_day || ""
+                        const dayVal = output?.item?.day_number ?? toolInput?.day_number
+                        const day = dayVal !== undefined ? `Day ${dayVal}` : ""
+                        detailsText = `Added "${itemTitle}" to ${day} ${time}`.trim()
+                      } else if (toolName === "edit_item") {
+                        const itemTitle = output?.item?.title || toolInput?.title || "activity"
+                        detailsText = `Updated "${itemTitle}" successfully`
+                      } else if (toolName === "delete_item") {
+                        detailsText = "Removed the activity from your itinerary"
+                      } else if (toolName === "swap_items") {
+                        detailsText = "Successfully swapped the order of activities"
+                      } else if (toolName === "bulk_update_itinerary") {
+                        detailsText = `Modified ${output?.upserted_count || 0} and removed ${output?.deleted_count || 0} items`
                       } else {
-                        if (toolName === "add_item") {
-                          const itemTitle = result?.item?.title || args?.title || "activity"
-                          const time = result?.item?.time_of_day || args?.time_of_day || ""
-                          const day = result?.item?.day !== undefined ? `Day ${result.item.day}` : ""
-                          detailsText = `Added "${itemTitle}" to ${day} ${time}`.trim()
-                        } else if (toolName === "edit_item") {
-                          const itemTitle = result?.item?.title || args?.title || "activity"
-                          detailsText = `Updated "${itemTitle}" successfully`
-                        } else if (toolName === "delete_item") {
-                          detailsText = "Removed the activity from your itinerary"
-                        } else if (toolName === "swap_items") {
-                          detailsText = "Successfully swapped the order of activities"
-                        } else {
-                          detailsText = "Itinerary updated successfully"
-                        }
+                        detailsText = "Itinerary updated successfully"
                       }
                     }
 
                     return (
                       <motion.div
-                        key={pi}
+                        key={part.toolCallId || pi}
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: "auto" }}
                         transition={{ duration: 0.3 }}
@@ -295,10 +354,10 @@ export default function PlanChatPage() {
                           <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-2">
                               <span className={`text-sm font-semibold ${
-                                isDone && !isError 
-                                  ? "text-emerald-800 dark:text-emerald-300" 
-                                  : isError 
-                                  ? "text-red-700 dark:text-red-300" 
+                                isDone && !isError
+                                  ? "text-emerald-800 dark:text-emerald-300"
+                                  : isError
+                                  ? "text-red-700 dark:text-red-300"
                                   : "text-slate-700 dark:text-slate-200"
                               }`}>
                                 {meta.label}
@@ -332,7 +391,6 @@ export default function PlanChatPage() {
                     )
                   }
 
-                  /* ── step-start boundary (ignore visually) ── */
                   return null
                 })}
               </div>

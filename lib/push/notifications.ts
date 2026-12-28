@@ -19,7 +19,7 @@ export async function buildHypeNotification(plan: any, daysUntil: number) {
   return {
     title: `Countdown to ${plan.destination_name}`,
     body: text.trim(),
-    icon: '/icon-192.png',
+    icon: '/icon-192x192.png',
     data: { url: `/plans/${plan.id}` }
   }
 }
@@ -39,7 +39,7 @@ export async function buildDayOfNotification(plan: any) {
   return {
     title: "Trip Day is Here! 🎉",
     body: text.trim(),
-    icon: '/icon-192.png',
+    icon: '/icon-192x192.png',
     data: { url: `/plans/${plan.id}` }
   }
 }
@@ -59,7 +59,7 @@ export async function buildReminderNotification(plan: any) {
   return {
     title: "Planora Reminder",
     body: text.trim(),
-    icon: '/icon-192.png',
+    icon: '/icon-192x192.png',
     data: { url: `/plans/${plan.id}` }
   }
 }

@@ -53,8 +53,7 @@ export function usePlanDetails(planId: string, profile: any) {
           }
         } else {
           setPlan(pData)
-          // Store standardized shape compatible with both object-direct and .data consumers
-          await offlineDB.plans.put({ id: planId, ...pData, data: pData })
+          await offlineDB.plans.put({ id: planId, data: pData })
         }
 
         if (iRes.data) {
@@ -210,7 +209,7 @@ export function usePlanDetails(planId: string, profile: any) {
       supabase.removeChannel(roomOne)
       window.removeEventListener("online", handleOnline)
     }
-  }, [planId, profile])
+  }, [planId, profile?.id])
 
   const refreshItinerary = async () => {
     try {

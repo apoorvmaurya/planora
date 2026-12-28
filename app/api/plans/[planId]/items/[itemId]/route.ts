@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server"
 import { getCoordinatesForLocation } from "@/lib/locationiq/geocode"
 import { reorderDayItems } from "@/lib/itinerary/sort"
 import { getPlanAccess } from "@/lib/security/access"
+import { parseJsonBody } from "@/lib/validations/api"
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ planId: string, itemId: string }> }) {
   const { planId, itemId } = await params
@@ -11,11 +12,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-  const updates = await req.json()
-
-  // Fetch the item
-  const { data: item } = await supabase.from('itinerary_items').select('*').eq('id', itemId).single()
-  if (!item || item.plan_id !== planId) return NextResponse.json({ error: "Item not found" }, { status: 404 })
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok || typeof jsonResult.data !== 'object' || jsonResult.data === null) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+  const updates = jsonResult.data as Record<string, any>
 
   // Verify plan access and roles
   const { isAuthorized, isAdmin, plan } = await getPlanAccess(supabase, planId, user.id)
@@ -23,14 +24,28 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
     return NextResponse.json({ error: "Access denied" }, { status: 403 })
   }
 
+  // Fetch the item scoped to planId
+  const { data: item } = await supabase
+    .from('itinerary_items')
+    .select('*')
+    .eq('id', itemId)
+    .eq('plan_id', planId)
+    .single()
+  if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 })
+
   // Handle reject action directly
   if (updates.action === 'reject') {
     if (!isAdmin && item.created_by !== user.id) {
       return NextResponse.json({ error: "Only admins or the author can reject this suggestion" }, { status: 403 })
     }
-    const { error: delErr } = await supabase.from('itinerary_items').delete().eq('id', itemId)
+    const { error: delErr } = await supabase
+      .from('itinerary_items')
+      .delete()
+      .eq('id', itemId)
+      .eq('plan_id', planId)
     if (delErr) {
-      return NextResponse.json({ error: delErr.message }, { status: 500 })
+      console.error("Reject item error:", delErr)
+      return NextResponse.json({ error: "Failed to reject suggestion" }, { status: 500 })
     }
     await reorderDayItems(supabase, planId, item.day_number)
     return NextResponse.json({ success: true, rejected: true })
@@ -69,6 +84,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
       lng
     }
 
+    let parentToDeleteAfterPromote: string | null = null
+
     // Admins can manually set suggestion_status (e.g. approve/reject)
     if (isAdmin && updates.suggestion_status) {
       updatesPayload.suggestion_status = updates.suggestion_status
@@ -77,14 +94,32 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
       if (updates.suggestion_status === 'approved' && item.suggestion_status === 'suggestion') {
         if (item.is_delete_suggestion) {
           if (item.parent_item_id) {
-            await supabase.from('itinerary_items').delete().eq('id', item.parent_item_id)
+            const { error: delParentErr } = await supabase
+              .from('itinerary_items')
+              .delete()
+              .eq('id', item.parent_item_id)
+              .eq('plan_id', planId)
+            if (delParentErr) {
+              console.error("Failed to delete parent item:", delParentErr)
+              return NextResponse.json({ error: "Failed to apply delete proposal" }, { status: 500 })
+            }
           }
-          await supabase.from('itinerary_items').delete().eq('id', itemId)
+          await supabase
+            .from('itinerary_items')
+            .delete()
+            .eq('id', itemId)
+            .eq('plan_id', planId)
+          await reorderDayItems(supabase, planId, item.day_number)
           return NextResponse.json({ success: true, deleted: true })
         } else if (item.parent_item_id) {
-          await supabase.from('itinerary_items').delete().eq('id', item.parent_item_id)
+          // IMPORTANT: Unlink & promote the winning suggestion BEFORE deleting the parent,
+          // because parent_item_id has ON DELETE CASCADE.
+          parentToDeleteAfterPromote = item.parent_item_id
           updatesPayload.parent_item_id = null
-          updatesPayload.title = updatesPayload.title.replace('[Tie-Breaker]', '').replace('[Delete Proposal]', '').trim()
+          updatesPayload.title = String(updatesPayload.title)
+            .replace('[Tie-Breaker]', '')
+            .replace('[Delete Proposal]', '')
+            .trim()
         }
       }
     }
@@ -93,11 +128,25 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
       .from('itinerary_items')
       .update(updatesPayload)
       .eq('id', itemId)
+      .eq('plan_id', planId)
       .select()
       .single()
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      console.error("Update item error:", error)
+      return NextResponse.json({ error: "Failed to update item" }, { status: 500 })
+    }
+
+    // Now safe to delete the replaced parent (and any remaining competing suggestions via CASCADE)
+    if (parentToDeleteAfterPromote) {
+      const { error: delParentErr } = await supabase
+        .from('itinerary_items')
+        .delete()
+        .eq('id', parentToDeleteAfterPromote)
+        .eq('plan_id', planId)
+      if (delParentErr) {
+        console.error("Failed to delete replaced parent item:", delParentErr)
+      }
     }
 
     // Sort all items for this day chronologically and logically
@@ -108,6 +157,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
       .from("itinerary_items")
       .select("*")
       .eq("id", itemId)
+      .eq("plan_id", planId)
       .single()
 
     return NextResponse.json({ success: true, item: reorderedItem || updatedItem })
@@ -146,7 +196,8 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ planId
       .single()
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      console.error("Propose item error:", error)
+      return NextResponse.json({ error: "Failed to create suggestion" }, { status: 500 })
     }
 
     // Reorder day items for consistency
@@ -166,14 +217,19 @@ export async function DELETE(
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-  const { data: item } = await supabase.from('itinerary_items').select('*').eq('id', itemId).single()
-  if (!item || item.plan_id !== planId) return NextResponse.json({ error: "Item not found" }, { status: 404 })
-
   // Verify plan access and roles
   const { isAuthorized, isAdmin, plan } = await getPlanAccess(supabase, planId, user.id)
   if (!isAuthorized || !plan) {
     return NextResponse.json({ error: "Access denied" }, { status: 403 })
   }
+
+  const { data: item } = await supabase
+    .from('itinerary_items')
+    .select('*')
+    .eq('id', itemId)
+    .eq('plan_id', planId)
+    .single()
+  if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 })
 
   // Determine if direct deletion is allowed
   const isSuggestionOwner = item.suggestion_status === 'suggestion' && item.created_by === user.id
@@ -184,9 +240,11 @@ export async function DELETE(
       .from('itinerary_items')
       .delete()
       .eq('id', itemId)
+      .eq('plan_id', planId)
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      console.error("Delete item error:", error)
+      return NextResponse.json({ error: "Failed to delete item" }, { status: 500 })
     }
 
     // Reorder remaining items logically
@@ -219,7 +277,8 @@ export async function DELETE(
       .single()
 
     if (error) {
-      return NextResponse.json({ error: error.message }, { status: 500 })
+      console.error("Propose delete error:", error)
+      return NextResponse.json({ error: "Failed to create delete proposal" }, { status: 500 })
     }
 
     // Reorder items logically

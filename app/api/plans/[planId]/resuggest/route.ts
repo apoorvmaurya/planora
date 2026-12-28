@@ -5,6 +5,8 @@ import { getCoordinatesForLocation } from "@/lib/locationiq/geocode"
 import { z } from 'zod'
 import { getPlanAccess } from "@/lib/security/access"
 import { AI_MODELS } from "@/lib/ai/models"
+import { rateLimit } from "@/lib/security/rateLimiter"
+import { parseJsonBody } from "@/lib/validations/api"
 
 export async function POST(req: Request, { params }: { params: Promise<{ planId: string }> }) {
   const { planId } = await params
@@ -12,16 +14,48 @@ export async function POST(req: Request, { params }: { params: Promise<{ planId:
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-  const body = await req.json()
-  const item_id = body.item_id || body.itemId
-  if (!item_id) return NextResponse.json({ error: "Missing item_id" }, { status: 400 })
-
-  const { data: item } = await supabase.from('itinerary_items').select('*').eq('id', item_id).single()
-  if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 })
-
-  const { isAuthorized, plan } = await getPlanAccess(supabase, planId, user.id)
+  // Check plan access BEFORE touching any item records
+  const { isAuthorized, isAdmin, plan } = await getPlanAccess(supabase, planId, user.id)
   if (!plan) return NextResponse.json({ error: "Plan not found" }, { status: 404 })
   if (!isAuthorized) return NextResponse.json({ error: "Access denied" }, { status: 403 })
+
+  const rateLimitResult = await rateLimit({
+    userId: user.id,
+    endpoint: '/api/plans/[planId]/resuggest',
+    limit: 10,
+    windowMs: 60000,
+  })
+  if (!rateLimitResult.success) {
+    return NextResponse.json({ error: "Rate limit exceeded. Please wait a minute." }, { status: 429 })
+  }
+
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok || typeof jsonResult.data !== 'object' || jsonResult.data === null) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+  const body = jsonResult.data as { item_id?: unknown; itemId?: unknown }
+  const item_id = typeof body.item_id === 'string'
+    ? body.item_id
+    : typeof body.itemId === 'string'
+      ? body.itemId
+      : ''
+  if (!item_id) return NextResponse.json({ error: "Missing item_id" }, { status: 400 })
+
+  const { data: item } = await supabase
+    .from('itinerary_items')
+    .select('*')
+    .eq('id', item_id)
+    .eq('plan_id', planId)
+    .single()
+  if (!item) return NextResponse.json({ error: "Item not found" }, { status: 404 })
+
+  const isSuggestionAuthor = item.suggestion_status === 'suggestion' && item.created_by === user.id
+  if (plan.group_id && !isAdmin && !isSuggestionAuthor) {
+    return NextResponse.json(
+      { error: "Only admins or the suggestion author can resuggest this item" },
+      { status: 403 }
+    )
+  }
 
   try {
     const { data: existingItems } = await supabase
@@ -65,7 +99,7 @@ Please generate an alternative item that is completely different and distinct fr
 
     const { lat, lng } = await getCoordinatesForLocation(newItemData.location_name, plan?.destination_name)
 
-    // Update the item
+    // Update the item scoped to planId
     const { data: updatedItem, error: updateError } = await supabase
       .from('itinerary_items')
       .update({
@@ -77,7 +111,7 @@ Please generate an alternative item that is completely different and distinct fr
         category: newItemData.category,
         duration_minutes: newItemData.duration_minutes,
         estimated_cost: newItemData.estimated_cost,
-        history: [...(item.history || []), {
+        history: [...(Array.isArray(item.history) ? item.history : []), {
           title: item.title,
           description: item.description,
           time_of_day: item.time_of_day,
@@ -91,17 +125,18 @@ Please generate an alternative item that is completely different and distinct fr
         }]
       })
       .eq('id', item_id)
+      .eq('plan_id', planId)
       .select()
       .single()
 
     if (updateError) throw updateError
 
     // Reset votes
-    await supabase.from('member_votes').delete().eq('item_id', item_id)
+    await supabase.from('member_votes').delete().eq('item_id', item_id).eq('plan_id', planId)
 
     return NextResponse.json({ success: true, item: updatedItem })
-  } catch (error: any) {
+  } catch (error) {
     console.error("Resuggest error:", error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: "Failed to generate alternative suggestion" }, { status: 500 })
   }
 }

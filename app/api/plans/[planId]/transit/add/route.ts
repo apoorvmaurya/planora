@@ -4,12 +4,13 @@ import { forwardGeocode } from "@/lib/locationiq/geocode"
 import { getPlanAccess } from "@/lib/security/access"
 
 import { z } from "zod"
+import { parseJsonBody } from "@/lib/validations/api"
 
 const transitRouteSchema = z.object({
   title: z.string().min(1, "Title is required"),
   details: z.string().optional().default(""),
   cost: z.union([z.number(), z.string()]).optional().default(0),
-  type: z.string().optional().default("transit"),
+  type: z.string().optional().default("transport"),
   day_number: z.number().int().optional().default(1),
 })
 
@@ -26,8 +27,11 @@ export async function POST(
   if (!plan) return NextResponse.json({ error: "Plan not found" }, { status: 404 })
   if (!isAuthorized) return NextResponse.json({ error: "Access denied" }, { status: 403 })
 
-  const body = await req.json()
-  const parsed = transitRouteSchema.safeParse(body)
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+  const parsed = transitRouteSchema.safeParse(jsonResult.data)
   if (!parsed.success) {
     return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid transit payload" }, { status: 400 })
   }
@@ -44,8 +48,8 @@ export async function POST(
 
   const nextSort = (existingItems?.[0]?.sort_order || 0) + 1
 
-  // Map transit type to a time-of-day label
-  const timeLabel = day_number === 0 ? "Pre-trip" : "Morning"
+  // Match canonical values from lib/validations/api.ts
+  const timeLabel = day_number === 0 ? "pre-trip" : "Morning"
 
   // Geocode the destination terminal
   let lat = 0
@@ -64,12 +68,12 @@ export async function POST(
   if (query) {
     try {
       const destination = plan.destination_name
-      
+
       let coords = await forwardGeocode(query, destination)
       if (!coords && destination) {
         coords = await forwardGeocode(`${query}, ${destination}`)
       }
-      
+
       if (coords) {
         lat = coords.lat
         lng = coords.lng
@@ -85,12 +89,12 @@ export async function POST(
     .insert({
       plan_id: planId,
       user_id: user.id,
-      day_number: day_number || 1,
+      day_number: day_number ?? 1,
       time_of_day: timeLabel,
       title: `🚀 ${title}`,
       description: details || "",
       location_name: resolvedLocationName,
-      category: "transit",
+      category: "transport",
       duration_minutes: type === "flight" ? 180 : type === "train" ? 120 : 60,
       estimated_cost: parseFloat(String(cost ?? "").replace(/[^0-9.]/g, "")) || 0,
       sort_order: nextSort,
@@ -100,7 +104,10 @@ export async function POST(
     .select()
     .single()
 
-  if (insertError) return NextResponse.json({ error: insertError.message }, { status: 500 })
+  if (insertError) {
+    console.error("Transit add error:", insertError)
+    return NextResponse.json({ error: "Failed to add transit item" }, { status: 500 })
+  }
 
   return NextResponse.json({ success: true, item })
 }

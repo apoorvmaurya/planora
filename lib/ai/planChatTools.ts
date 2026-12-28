@@ -60,8 +60,8 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           const coreExisting = clean(item.title)
           if (coreNew === coreExisting && coreNew.length > 2) return true
 
-          const cleanLocNew = p.location_name.toLowerCase().replace(/[^a-z0-9]/g, '')
-          const cleanLocExisting = item.location_name.toLowerCase().replace(/[^a-z0-9]/g, '')
+          const cleanLocNew = (p.location_name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
+          const cleanLocExisting = (item.location_name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '')
           if (cleanLocNew === cleanLocExisting && cleanLocNew.length > 2) {
             if (coreNew.includes(coreExisting) || coreExisting.includes(coreNew)) return true
           }
@@ -101,6 +101,7 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           .from('itinerary_items')
           .select('*')
           .eq('id', data.id)
+          .eq('plan_id', planId)
           .single()
 
         return { success: true, item: reordered || data }
@@ -134,6 +135,7 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           .from('itinerary_items')
           .select('*')
           .eq('id', item_id)
+          .eq('plan_id', planId)
           .single()
         if (!existing) return { success: false, error: 'Item not found' }
 
@@ -161,13 +163,18 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           (existing.suggestion_status === 'suggestion' && existing.created_by === user.id)
 
         if (isDirectEdit) {
-          const history = (existing.history as Array<Record<string, unknown>>) || []
-          history.push({ ...existing, saved_at: new Date().toISOString(), saved_by: 'planora_ai' })
+          const prevHistory = Array.isArray(existing.history)
+            ? [...(existing.history as Array<Record<string, unknown>>)]
+            : []
+          const { history: _ignoredHistory, ...snapshot } = existing
+          void _ignoredHistory
+          prevHistory.push({ ...snapshot, saved_at: new Date().toISOString(), saved_by: 'planora_ai' })
 
           const { data, error } = await supabase
             .from('itinerary_items')
-            .update({ ...updates, lat, lng, history })
+            .update({ ...updates, lat, lng, history: prevHistory })
             .eq('id', item_id)
+            .eq('plan_id', planId)
             .select()
             .single()
           if (error) return { success: false, error: error.message }
@@ -178,6 +185,7 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
             .from('itinerary_items')
             .select('*')
             .eq('id', item_id)
+            .eq('plan_id', planId)
             .single()
 
           return { success: true, item: reordered || data }
@@ -222,6 +230,7 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
             .from('itinerary_items')
             .select('*')
             .eq('id', data.id)
+            .eq('plan_id', planId)
             .single()
 
           return { success: true, item: reordered || data, proposed: true }
@@ -239,6 +248,7 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           .from('itinerary_items')
           .select('*')
           .eq('id', item_id)
+          .eq('plan_id', planId)
           .single()
         if (!existing) return { success: false, error: 'Item not found' }
 
@@ -248,7 +258,11 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           (existing.suggestion_status === 'suggestion' && existing.created_by === user.id)
 
         if (isDirectDelete) {
-          const { error } = await supabase.from('itinerary_items').delete().eq('id', item_id)
+          const { error } = await supabase
+            .from('itinerary_items')
+            .delete()
+            .eq('id', item_id)
+            .eq('plan_id', planId)
           if (error) return { success: false, error: error.message }
 
           await reorderDayItems(supabase, planId, existing.day_number)
@@ -305,11 +319,13 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           .from('itinerary_items')
           .select('time_of_day, sort_order')
           .eq('id', item_id_a)
+          .eq('plan_id', planId)
           .single()
         const { data: b } = await supabase
           .from('itinerary_items')
           .select('time_of_day, sort_order')
           .eq('id', item_id_b)
+          .eq('plan_id', planId)
           .single()
         if (!a || !b) return { success: false, error: 'Items not found' }
 
@@ -317,10 +333,12 @@ export function createPlanChatTools({ supabase, planId, user, isAdmin, plan }: P
           .from('itinerary_items')
           .update({ time_of_day: b.time_of_day, sort_order: b.sort_order })
           .eq('id', item_id_a)
+          .eq('plan_id', planId)
         await supabase
           .from('itinerary_items')
           .update({ time_of_day: a.time_of_day, sort_order: a.sort_order })
           .eq('id', item_id_b)
+          .eq('plan_id', planId)
         return { success: true }
       },
     }),

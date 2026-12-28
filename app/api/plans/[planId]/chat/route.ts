@@ -7,28 +7,60 @@ import { withFallback } from '@/lib/ai/fallback'
 import { getPlanAccess } from '@/lib/security/access'
 import { AI_MODELS } from '@/lib/ai/models'
 import { createPlanChatTools } from '@/lib/ai/planChatTools'
+import { parseJsonBody } from '@/lib/validations/api'
 
 // Suppress AI SDK warnings
 ;(globalThis as any).AI_SDK_LOG_WARNINGS = false
 
 export const maxDuration = 60
 
+function extractMessageText(message: any): string {
+  if (!message) return ''
+  if (Array.isArray(message.parts)) {
+    const partsText = message.parts
+      .filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+      .map((part: any) => part.text)
+      .join(' ')
+    if (partsText.trim().length > 0) return partsText
+  }
+  if (typeof message.content === 'string') {
+    return message.content
+  }
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map((part: any) => (typeof part?.text === 'string' ? part.text : ''))
+      .join(' ')
+  }
+  return ''
+}
+
 export async function POST(req: Request, { params }: { params: Promise<{ planId: string }> }) {
   const { planId } = await params
-  const { messages } = await req.json()
 
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return new Response("Unauthorized", { status: 401 })
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok) {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
+  }
+
+  const rawMessages = (jsonResult.data as { messages?: unknown })?.messages
+  if (!Array.isArray(rawMessages) || rawMessages.length === 0) {
+    return NextResponse.json({ error: 'Messages array is required' }, { status: 400 })
+  }
+  // Drop any client-supplied system messages to prevent prompt injection
+  const messages = rawMessages.filter((m: any) => m?.role !== 'system')
+  if (messages.length === 0) {
+    return NextResponse.json({ error: 'At least one message is required' }, { status: 400 })
+  }
+
+  // Extract text from AI SDK v6 UIMessage.parts (falling back to content)
+  const lastUserMessage = [...messages].reverse().find((m: any) => m?.role === 'user')
+  const lastUserMessageText = extractMessageText(lastUserMessage)
 
   // Parallelize initial security checks, rate limiting, and database fetching to eliminate TTFT waterfalls
-  const lastUserMessage = messages.filter((m: any) => m.role === 'user').slice(-1)[0]?.content || ""
-  const lastUserMessageText = typeof lastUserMessage === 'string'
-    ? lastUserMessage
-    : Array.isArray(lastUserMessage)
-      ? lastUserMessage.map((part: any) => part.text || "").join(" ")
-      : ""
-
   const [rateLimitResult, guard, accessResult, itemsRes] = await Promise.all([
     rateLimit({
       userId: user.id,
@@ -48,16 +80,22 @@ export async function POST(req: Request, { params }: { params: Promise<{ planId:
   ])
 
   if (!rateLimitResult.success) {
-    return new Response("Rate limit exceeded. Please wait a minute before sending another message.", { status: 429 })
+    return NextResponse.json(
+      { error: 'Rate limit exceeded. Please wait a minute before sending another message.' },
+      { status: 429 }
+    )
   }
 
   if (!guard.safe) {
-    return new Response(guard.reason || "Request blocked by safety guardrails.", { status: 400 })
+    return NextResponse.json(
+      { error: guard.reason || 'Request blocked by safety guardrails.' },
+      { status: 400 }
+    )
   }
   
   const { isAuthorized, isAdmin, plan } = accessResult
-  if (!plan) return new Response("Plan not found", { status: 404 })
-  if (!isAuthorized) return new Response("Access denied to plan", { status: 403 })
+  if (!plan) return NextResponse.json({ error: 'Plan not found' }, { status: 404 })
+  if (!isAuthorized) return NextResponse.json({ error: 'Access denied to plan' }, { status: 403 })
 
   const items = itemsRes.data
 
@@ -163,9 +201,9 @@ Rules:
 - You MUST strictly refuse to answer any questions completely unrelated to travel, trip planning, or Planora features. Under no circumstances should you write code, perform general creative writing, or serve as a general assistant.
 - Be concise, upbeat, and extremely helpful!`
 
-  const isReplanTrigger = /replan|resuggest|regenerate|re-suggest/i.test(lastUserMessage)
-  const isDirectRequest = /direct|without asking|skip|directly|force/i.test(lastUserMessage)
-  const isWholeTrip = /whole|entire|all days|full trip/i.test(lastUserMessage)
+  const isReplanTrigger = /replan|resuggest|regenerate|re-suggest/i.test(lastUserMessageText)
+  const isDirectRequest = /direct|without asking|skip|directly|force/i.test(lastUserMessageText)
+  const isWholeTrip = /whole|entire|all days|full trip/i.test(lastUserMessageText)
   const toolChoice = (isReplanTrigger && !isDirectRequest && !isWholeTrip) ? 'none' : 'auto'
 
   const baseModel = AI_MODELS.chat

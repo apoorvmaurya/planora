@@ -68,7 +68,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="premium-page-wrapper">
+    <main className="premium-page-wrapper">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -79,7 +79,8 @@ export default function LoginPage() {
           <Link href="/" className="text-3xl font-bold tracking-tight inline-block mb-2">
             Plan<span className="text-[#16795A]">ora</span>
           </Link>
-          <p className="text-slate-500 dark:text-slate-400">Welcome back! Please enter your details.</p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-1">Sign in to your account</h1>
+          <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Welcome back! Please enter your details.</p>
         </div>
 
         <Form {...form}>
@@ -91,7 +92,7 @@ export default function LoginPage() {
                 <FormItem>
                   <FormLabel className="text-slate-700 dark:text-slate-300">Email</FormLabel>
                   <FormControl>
-                    <Input type="email" id="email" autoComplete="email" placeholder="name@example.com" {...field} />
+                    <Input type="email" autoComplete="email" placeholder="name@example.com" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -104,7 +105,7 @@ export default function LoginPage() {
                 <FormItem>
                   <FormLabel className="text-slate-700 dark:text-slate-300">Password</FormLabel>
                   <FormControl>
-                    <Input type="password" id="password" autoComplete="current-password" placeholder="••••••••" {...field} />
+                    <Input type="password" autoComplete="current-password" placeholder="••••••••" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -112,7 +113,7 @@ export default function LoginPage() {
             />
             <Button
               type="submit"
-              className="w-full btn-teal-primary"
+              className="w-full h-12 bg-[#16795A] hover:bg-[#115E46] text-white font-bold rounded-xl shadow-sm shadow-[#16795A]/30 cursor-pointer"
               disabled={isLoading}
             >
               {isLoading ? "Signing in..." : "Sign In"}
@@ -166,16 +167,16 @@ export default function LoginPage() {
 
         <div className="mt-6 p-3.5 bg-emerald-50/70 dark:bg-emerald-950/20 rounded-2xl border border-emerald-200 dark:border-emerald-900/40 text-center">
           <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300 mb-1.5">
-            Recruiter or exploring without an account?
+            Just exploring without an account?
           </p>
           <Link
             href="/demo"
             className="inline-flex items-center justify-center text-xs font-bold text-white bg-[#16795A] hover:bg-[#115E46] px-4 py-2 rounded-xl transition-all shadow-sm"
           >
-            ⚡ Open Instant Demo (No Signup)
+            Try the interactive demo
           </Link>
         </div>
       </motion.div>
-    </div>
+    </main>
   );
 }

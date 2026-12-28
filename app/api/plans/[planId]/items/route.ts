@@ -5,7 +5,7 @@ import { reorderDayItems } from "@/lib/itinerary/sort"
 import { getPlanAccess } from "@/lib/security/access"
 
 import { z } from "zod"
-import { handleApiError } from "@/lib/errors"
+import { parseJsonBody } from "@/lib/validations/api"
 
 const itemPostSchema = z.object({
   day_number: z.number().int().min(0),
@@ -32,8 +32,11 @@ export async function POST(
   if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
   try {
-    const rawBody = await req.json()
-    const parsed = itemPostSchema.safeParse(rawBody)
+    const jsonResult = await parseJsonBody(req)
+    if (!jsonResult.ok) {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    }
+    const parsed = itemPostSchema.safeParse(jsonResult.data)
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid item payload" }, { status: 400 })
     }
@@ -57,6 +60,20 @@ export async function POST(
     const { isAuthorized, isAdmin, plan } = await getPlanAccess(supabase, planId, user.id)
     if (!isAuthorized || !plan) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 })
+    }
+
+    // Prevent cross-plan IDOR via parent_item_id
+    if (parent_item_id) {
+      const { data: parentItem } = await supabase
+        .from("itinerary_items")
+        .select("id")
+        .eq("id", parent_item_id)
+        .eq("plan_id", planId)
+        .maybeSingle()
+
+      if (!parentItem) {
+        return NextResponse.json({ error: "Invalid parent_item_id for this plan" }, { status: 400 })
+      }
     }
 
     const suggestion_status = (isAdmin || !plan.group_id) ? "approved" : "suggestion"
@@ -106,7 +123,8 @@ export async function POST(
       .single()
 
     if (insertError) {
-      return NextResponse.json({ error: insertError.message }, { status: 500 })
+      console.error("Create item error:", insertError)
+      return NextResponse.json({ error: "Failed to create item" }, { status: 500 })
     }
 
     // Sort all items for this day chronologically and logically
@@ -117,12 +135,13 @@ export async function POST(
       .from("itinerary_items")
       .select("*")
       .eq("id", item.id)
+      .eq("plan_id", planId)
       .single()
 
     return NextResponse.json({ success: true, item: reorderedItem || item })
 
   } catch (err: unknown) {
-    const message = handleApiError(err, "Failed to create item")
-    return NextResponse.json({ error: message }, { status: 500 })
+    console.error("Failed to create item:", err)
+    return NextResponse.json({ error: "Failed to create item" }, { status: 500 })
   }
 }

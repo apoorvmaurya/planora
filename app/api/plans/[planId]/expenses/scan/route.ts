@@ -1,38 +1,27 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
-import { generateObject } from 'ai'
-import { z } from 'zod'
 import { getPlanAccess } from "@/lib/security/access"
-import { AI_MODELS } from "@/lib/ai/models"
-import { rateLimit } from "@/lib/security/rateLimiter"
 
-export const maxDuration = 60
+export const maxDuration = 30
+
+const MAX_RECEIPT_BYTES = 5 * 1024 * 1024 // 5 MB
+const ALLOWED_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+])
 
 export async function POST(
   req: Request,
   { params }: { params: Promise<{ planId: string }> }
 ) {
   const { planId } = await params
-  
+
   try {
     const supabase = await createClient()
     const { data: { user }, error: authError } = await supabase.auth.getUser()
     if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-
-    // Apply Centralized Rate Limiting
-    const rateLimitResult = await rateLimit({
-      userId: user.id,
-      endpoint: `/api/plans/[planId]/expenses/scan`,
-      limit: 1,
-      windowMs: 15000
-    })
-
-    if (!rateLimitResult.success) {
-      return NextResponse.json(
-        { error: "Rate limit exceeded. Please wait 15 seconds before scanning another receipt." },
-        { status: 429 }
-      )
-    }
 
     // Verify user is in the group/trip using centralized plan access checker
     const { isAuthorized, plan } = await getPlanAccess(supabase, planId, user.id)
@@ -45,62 +34,42 @@ export async function POST(
       return NextResponse.json({ error: "Unauthorized access to plan expenses" }, { status: 403 })
     }
 
-    // Parse image from multipart/form-data
-    const formData = await req.formData()
-    const file = formData.get('file') as File
-    if (!file) {
-      return NextResponse.json({ error: 'No file provided' }, { status: 400 })
-    }
-
-    const arrayBuffer = await file.arrayBuffer()
-    const buffer = Buffer.from(arrayBuffer)
-    const base64Image = buffer.toString('base64')
-
+    // Parse and validate uploaded image before returning 501
+    let formData: FormData
     try {
-      // Call Vision model using Vercel AI SDK
-      const { object } = await generateObject({
-        model: AI_MODELS.structured,
-        schema: z.object({
-          merchant: z.string().describe("The name of the merchant/store"),
-          total: z.number().describe("Total amount of the transaction"),
-          currency: z.string().describe("The currency code if found, e.g. USD, EUR, INR. Otherwise default empty."),
-          description: z.string().describe("A summary of items purchased or description"),
-          date: z.string().describe("The date of the transaction if found in ISO format (YYYY-MM-DD), otherwise empty string"),
-          suggestedSplits: z.array(
-            z.object({
-              itemName: z.string().describe("Name of the item on the receipt"),
-              cost: z.number().describe("Cost of the item")
-            })
-          )
-        }),
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { 
-                type: 'text', 
-                text: `Perform high-fidelity OCR scanning on this receipt image. Extract: merchant name, total amount, transaction date, and currency. Identify individual items for optional group splits.` 
-              },
-              {
-                type: 'image',
-                image: `data:${file.type};base64,${base64Image}`
-              }
-            ]
-          }
-        ],
-        abortSignal: req.signal,
-      })
-
-      return NextResponse.json({ success: true, receipt: object })
-    } catch (visionErr: any) {
-      console.warn("Vision model inference unavailable:", visionErr?.message)
-      return NextResponse.json({
-        error: "Receipt OCR scanning is temporarily paused pending provider vision model update. Please enter expense details manually or load sample items."
-      }, { status: 503 })
+      formData = await req.formData()
+    } catch {
+      return NextResponse.json({ error: "Invalid multipart form data" }, { status: 400 })
     }
 
-  } catch (error: any) {
+    const file = formData.get("file")
+    if (!(file instanceof File)) {
+      return NextResponse.json({ error: "No file provided" }, { status: 400 })
+    }
+
+    if (!ALLOWED_MIME_TYPES.has(file.type)) {
+      return NextResponse.json(
+        { error: "Unsupported file type. Please upload a JPEG, PNG, WebP, or HEIC image." },
+        { status: 400 }
+      )
+    }
+
+    if (file.size > MAX_RECEIPT_BYTES) {
+      return NextResponse.json(
+        { error: "Receipt image must be 5 MB or smaller." },
+        { status: 400 }
+      )
+    }
+
+    return NextResponse.json(
+      {
+        error:
+          "Receipt OCR scanning is temporarily unavailable while a vision-capable model is being enabled. Please enter expense details manually.",
+      },
+      { status: 501 }
+    )
+  } catch (error) {
     console.error("AI OCR Receipt scanning error:", error)
-    return NextResponse.json({ error: error.message || "Failed to scan receipt" }, { status: 500 })
+    return NextResponse.json({ error: "Failed to process receipt upload" }, { status: 500 })
   }
 }

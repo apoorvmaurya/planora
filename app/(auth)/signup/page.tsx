@@ -112,7 +112,7 @@ export default function SignupPage() {
   }
 
   return (
-    <div className="premium-page-wrapper">
+    <main className="premium-page-wrapper">
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -123,7 +123,8 @@ export default function SignupPage() {
           <Link href="/" className="text-3xl font-bold tracking-tight inline-block mb-2">
             Plan<span className="text-[#16795A]">ora</span>
           </Link>
-          <p className="text-slate-500 dark:text-slate-400">Create an account to start planning.</p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white mt-1">Create your account</h1>
+          <p className="text-slate-500 dark:text-slate-400 text-sm mt-1">Start planning trips that actually happen.</p>
         </div>
 
         <Form {...form}>
@@ -135,7 +136,7 @@ export default function SignupPage() {
                 <FormItem>
                   <FormLabel className="text-slate-700 dark:text-slate-300">Full Name</FormLabel>
                   <FormControl>
-                    <Input id="fullName" autoComplete="name" placeholder="John Doe" {...field} />
+                    <Input autoComplete="name" placeholder="John Doe" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -148,7 +149,7 @@ export default function SignupPage() {
                 <FormItem>
                   <FormLabel className="text-slate-700 dark:text-slate-300">Email</FormLabel>
                   <FormControl>
-                    <Input type="email" id="email" autoComplete="email" placeholder="name@example.com" {...field} />
+                    <Input type="email" autoComplete="email" placeholder="name@example.com" {...field} />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -170,7 +171,7 @@ export default function SignupPage() {
                     </button>
                   </div>
                   <FormControl>
-                    <Input type="password" id="password" autoComplete="new-password" placeholder="••••••••" {...field} />
+                    <Input type="password" autoComplete="new-password" placeholder="••••••••" {...field} />
                   </FormControl>
                   {passwordValue && (
                     <div className="mt-2 space-y-1.5">
@@ -197,7 +198,7 @@ export default function SignupPage() {
             />
             <Button
               type="submit"
-              className="w-full btn-teal-primary"
+              className="w-full h-12 bg-[#16795A] hover:bg-[#115E46] text-white font-bold rounded-xl shadow-sm shadow-[#16795A]/30 cursor-pointer"
               disabled={isLoading}
             >
               {isLoading ? "Creating account..." : "Create Account"}
@@ -249,6 +250,6 @@ export default function SignupPage() {
           </Link>
         </p>
       </motion.div>
-    </div>
+    </main>
   );
 }

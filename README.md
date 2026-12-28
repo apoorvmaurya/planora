@@ -1,4 +1,4 @@
-# <p align="center"><img src="public/icon-192.png" width="48" height="48" alt="Planora Icon" style="vertical-align: middle; margin-right: 10px;" /> Planora</p>
+# <p align="center"><img src="public/icon-192x192.png" width="48" height="48" alt="Planora Icon" style="vertical-align: middle; margin-right: 10px;" /> Planora</p>
 
 <p align="center">
   <strong>Plans that actually happen — together.</strong><br />

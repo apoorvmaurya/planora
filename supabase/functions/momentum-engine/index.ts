@@ -13,37 +13,76 @@ import { createClient } from 'npm:@supabase/supabase-js@2.39.3'
 // @ts-expect-error deno types
 import { generateNotificationCopy, generateTripRecap } from './groqCopy.ts'
 
+const JSON_HEADERS = { 'Content-Type': 'application/json' }
+const DEFAULT_APP_URL = 'https://planora-plum-beta.vercel.app'
+
+function timingSafeEqualStrings(a: string, b: string): boolean {
+  const encoder = new TextEncoder()
+  const aBytes = encoder.encode(a)
+  const bBytes = encoder.encode(b)
+  const maxLen = Math.max(aBytes.length, bBytes.length)
+  let diff = aBytes.length ^ bBytes.length
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0)
+  }
+  return diff === 0
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
 // @ts-expect-error deno types
 const RESEND_API_KEY = Deno.env.get('RESEND_API_KEY')
 
 // @ts-expect-error deno types
 Deno.serve(async (req) => {
   try {
-    // Check authorization (if triggered by pg_cron with service role)
+    // Check authorization (constant-time match against service role key)
+    // @ts-expect-error deno types
+    const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+    if (!serviceRoleKey) {
+      console.error('SUPABASE_SERVICE_ROLE_KEY is not configured')
+      return new Response(JSON.stringify({ error: 'Internal server error' }), {
+        status: 500,
+        headers: JSON_HEADERS,
+      })
+    }
+
     const authHeader = req.headers.get('Authorization')
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 })
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: JSON_HEADERS,
+      })
     }
 
-    const token = authHeader.replace(/^Bearer\s+/, '')
-    
-    // Decode JWT payload to verify it is indeed the service role key
-    let isServiceRole = false
-    try {
-      const payloadPart = token.split('.')[1]
-      const decodedPayload = JSON.parse(atob(payloadPart))
-      isServiceRole = decodedPayload.role === 'service_role'
-    } catch (e) {
-      console.error('Failed to parse authorization token:', e)
-    }
-
-    if (!isServiceRole) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 })
+    const token = authHeader.slice('Bearer '.length).trim()
+    if (!token || !timingSafeEqualStrings(token, serviceRoleKey)) {
+      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+        status: 401,
+        headers: JSON_HEADERS,
+      })
     }
 
     // @ts-expect-error deno types
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!
-    const supabase = createClient(supabaseUrl, token)
+    const supabaseUrl = Deno.env.get('SUPABASE_URL')
+    if (!supabaseUrl) {
+      console.error('SUPABASE_URL is not configured')
+      return new Response(JSON.stringify({ error: 'Internal server error' }), {
+        status: 500,
+        headers: JSON_HEADERS,
+      })
+    }
+
+    // @ts-expect-error deno types
+    const appUrl = (Deno.env.get('APP_URL') || DEFAULT_APP_URL).replace(/\/+$/, '')
+    const supabase = createClient(supabaseUrl, serviceRoleKey)
 
     // --- PHASE 1: Handle Completed Trips ---
     const { data: expiredPlans } = await supabase
@@ -60,26 +99,36 @@ Deno.serve(async (req) => {
         await supabase.from('plans').update({ status: 'completed' }).eq('id', plan.id)
 
         // Fetch data for recap
-        const { data: members } = await supabase.from('group_members').select('user:profiles(full_name)').eq('group_id', plan.group_id)
-        const memberNames = members?.map((m: any) => m.user.full_name).join(', ') || 'the group'
+        const { data: members } = await supabase
+          .from('group_members')
+          .select('user:profiles(full_name)')
+          .eq('group_id', plan.group_id)
+        const memberNames =
+          members?.map((m: { user?: { full_name?: string | null } | null }) => m.user?.full_name ?? 'Traveler').join(', ') ||
+          'the group'
 
-        const { data: expenses } = await supabase.from('plan_expenses').select('amount').eq('plan_id', plan.id)
-        const totalSpent = expenses?.reduce((acc: number, exp: any) => acc + exp.amount, 0) || 0
+        const { data: expenses } = await supabase
+          .from('plan_expenses')
+          .select('amount')
+          .eq('plan_id', plan.id)
+        const totalSpent =
+          expenses?.reduce((acc: number, exp: { amount?: number | string | null }) => acc + Number(exp.amount || 0), 0) ||
+          0
 
         const { data: items } = await supabase.from('itinerary_items').select('id, title').eq('plan_id', plan.id)
         const { data: votes } = await supabase.from('member_votes').select('item_id').eq('plan_id', plan.id).eq('vote', 'up')
         
         const voteCounts: Record<string, number> = {}
-        votes?.forEach((v: any) => {
+        votes?.forEach((v: { item_id: string }) => {
           voteCounts[v.item_id] = (voteCounts[v.item_id] || 0) + 1
         })
         
         const sortedItems = (items || [])
-          .map((i: any) => ({ ...i, vote_count: voteCounts[i.id] || 0 }))
-          .sort((a: any, b: any) => b.vote_count - a.vote_count)
+          .map((i: { id: string; title: string }) => ({ ...i, vote_count: voteCounts[i.id] || 0 }))
+          .sort((a: { vote_count: number }, b: { vote_count: number }) => b.vote_count - a.vote_count)
           .slice(0, 3)
           
-        const topItems = sortedItems.map((i: any) => i.title).join(', ') || ''
+        const topItems = sortedItems.map((i: { title: string }) => i.title).join(', ') || ''
 
         const days = Math.ceil((new Date(plan.end_date).getTime() - new Date(plan.start_date).getTime()) / (1000 * 60 * 60 * 24)) || 1
 
@@ -97,7 +146,11 @@ Deno.serve(async (req) => {
       .eq('status', 'confirmed')
 
     if (plansError) throw plansError
-    if (!plans || plans.length === 0) return new Response(JSON.stringify({ message: "No active plans", recapsGenerated }))
+    if (!plans || plans.length === 0) {
+      return new Response(JSON.stringify({ message: 'No active plans', recapsGenerated }), {
+        headers: JSON_HEADERS,
+      })
+    }
 
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -129,7 +182,7 @@ Deno.serve(async (req) => {
         .eq('group_id', plan.group_id)
 
       if (!members || members.length === 0) continue
-      const userIds = members.map((m: any) => m.user_id)
+      const userIds = members.map((m: { user_id: string }) => m.user_id)
 
       if (!userIds || userIds.length === 0) continue
 
@@ -153,12 +206,15 @@ Deno.serve(async (req) => {
 
       const optOuts = new Set(
         (prefs || [])
-          .filter((p: any) => p[optOutKey!])
-          .map((p: any) => p.user_id)
+          .filter((p: Record<string, unknown>) => Boolean(p[optOutKey!]))
+          .map((p: Record<string, unknown>) => String(p.user_id))
       )
 
       // Generate AI copy once per plan/trigger
       const copy = await generateNotificationCopy(plan.destination_name, triggerType)
+      const safeTitle = escapeHtml(String(copy.title ?? 'Planora Update'))
+      const safeBody = escapeHtml(String(copy.body ?? ''))
+      const planUrl = `${appUrl}/plans/${encodeURIComponent(String(plan.id))}`
 
       // Send Emails via Resend
       for (const [uid, email] of Object.entries(userEmails)) {
@@ -178,10 +234,10 @@ Deno.serve(async (req) => {
                 subject: copy.title,
                 html: `
                   <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
-                    <h1 style="color: #16795A;">${copy.title}</h1>
-                    <p style="font-size: 16px; color: #333;">${copy.body}</p>
+                    <h1 style="color: #16795A;">${safeTitle}</h1>
+                    <p style="font-size: 16px; color: #333;">${safeBody}</p>
                     <p style="margin-top: 20px;">
-                      <a href="https://planora-plum-beta.vercel.app/plans/${plan.id}" style="display: inline-block; background-color: #16795A; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
+                      <a href="${escapeHtml(planUrl)}" style="display: inline-block; background-color: #16795A; color: white; padding: 12px 24px; text-decoration: none; border-radius: 8px; font-weight: bold;">
                         View Itinerary
                       </a>
                     </p>
@@ -190,7 +246,7 @@ Deno.serve(async (req) => {
               })
             })
             if (!emailRes.ok) {
-              console.error(`Failed to send email to ${email}:`, await emailRes.text())
+              console.error(`Failed to send email to user ${uid}:`, emailRes.status)
             } else {
               sentCount++
             }
@@ -212,25 +268,22 @@ Deno.serve(async (req) => {
       const pushUserIds = Object.keys(userEmails).filter(uid => !optOuts.has(uid))
       if (pushUserIds.length > 0) {
         try {
-          // @ts-expect-error deno types
-          const appUrl = Deno.env.get('NEXT_PUBLIC_APP_URL') || 'https://planora-plum-beta.vercel.app'
-          
           const pushRes = await fetch(`${appUrl}/api/push/send`, {
             method: "POST",
             headers: {
-              "Authorization": `Bearer ${token}`,
+              "Authorization": `Bearer ${serviceRoleKey}`,
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
               userIds: pushUserIds,
               title: copy.title,
               body: copy.body,
-              url: `/plans/${plan.id}`
+              url: `/plans/${encodeURIComponent(String(plan.id))}`
             })
           })
 
           if (!pushRes.ok) {
-            console.error("Failed to send push notifications:", await pushRes.text())
+            console.error("Failed to send push notifications:", pushRes.status)
           }
         } catch (pushErr) {
           console.error("Error triggering push notifications:", pushErr)
@@ -239,10 +292,13 @@ Deno.serve(async (req) => {
     }
 
     return new Response(JSON.stringify({ success: true, sentCount, recapsGenerated }), {
-      headers: { 'Content-Type': 'application/json' },
+      headers: JSON_HEADERS,
     })
-  } catch (error: any) {
+  } catch (error) {
     console.error('Edge function error:', error)
-    return new Response(JSON.stringify({ error: error.message }), { status: 500 })
+    return new Response(JSON.stringify({ error: 'Internal server error' }), {
+      status: 500,
+      headers: JSON_HEADERS,
+    })
   }
 })

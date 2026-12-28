@@ -7,6 +7,7 @@ import { Plane, Train, Bus, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { queueOfflineOp, offlineDB } from "@/lib/supabase/offlineSync"
 import { handleApiError } from "@/lib/errors"
+import { useUserStore } from "@/store/userStore"
 
 interface TransitPanelProps {
   planId: string
@@ -24,6 +25,7 @@ export function TransitPanel({
   onTransitAdded,
   destinationName = "Destination"
 }: TransitPanelProps) {
+  const { setProfile } = useUserStore()
   const [homeCityInput, setHomeCityInput] = useState("")
   const [isEditingCity, setIsEditingCity] = useState(false)
   const [isSavingCity, setIsSavingCity] = useState(false)
@@ -32,16 +34,19 @@ export function TransitPanel({
   const [transitAdding, setTransitAdding] = useState<Record<string, boolean>>({})
 
   const handleSaveCity = async () => {
-    if (!homeCityInput.trim()) return
+    const trimmedCity = homeCityInput.trim()
+    if (!trimmedCity) return
     setIsSavingCity(true)
     try {
       const res = await fetch('/api/profile', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ city: homeCityInput.trim() })
+        body: JSON.stringify({ city: trimmedCity })
       })
       if (!res.ok) throw new Error("Failed to update home city")
-      if (profile) profile.city = homeCityInput.trim()
+      if (profile) {
+        setProfile({ ...profile, city: trimmedCity })
+      }
       setIsEditingCity(false)
       toast.success("Home city updated!")
     } catch (err: unknown) {
@@ -70,16 +75,24 @@ export function TransitPanel({
   }
 
   const handleAddTransitItem = async (opt: any, idx: number) => {
+    if (!profile?.id) {
+      toast.error("Please wait for your profile to load.")
+      return
+    }
     const key = `${profile.id}_${idx}`
     setTransitAdding(prev => ({ ...prev, [key]: true }))
     const payload = { title: opt.title, details: opt.details, cost: opt.cost, type: opt.type, day_number: 1 }
 
     if (!navigator.onLine) {
       try {
+        const parsedCost =
+          typeof opt.cost === "string"
+            ? parseFloat(opt.cost.replace(/[^0-9.]/g, ""))
+            : Number(opt.cost)
         const tempItem = {
           id: 'temp-item-' + Date.now(),
           plan_id: planId,
-          user_id: profile?.id,
+          user_id: profile.id,
           day_number: 1,
           time_of_day: 'Morning',
           title: `🚀 ${opt.title}`,
@@ -87,7 +100,7 @@ export function TransitPanel({
           location_name: opt.title,
           category: 'transit',
           duration_minutes: opt.type === 'flight' ? 180 : opt.type === 'train' ? 120 : 60,
-          estimated_cost: parseFloat(opt.cost?.replace(/[^0-9.]/g, "")) || 0,
+          estimated_cost: Number.isFinite(parsedCost) ? parsedCost : 0,
           sort_order: 99,
           lat: 0,
           lng: 0

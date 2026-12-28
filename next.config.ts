@@ -7,7 +7,20 @@ const withSerwist = withSerwistInit({
   disable: true,
 });
 
+function getSupabaseHostname(): string {
+  const raw = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (raw) {
+    try {
+      return new URL(raw).hostname
+    } catch {
+      // Fall back to default hostname if env value is malformed
+    }
+  }
+  return "yicodkixjfothyotslfv.supabase.co"
+}
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   eslint: {
     ignoreDuringBuilds: true,
   },
@@ -27,7 +40,7 @@ const nextConfig: NextConfig = {
       },
       {
         protocol: "https",
-        hostname: "yicodkixjfothyotslfv.supabase.co",
+        hostname: getSupabaseHostname(),
       },
       {
         protocol: "https",
@@ -59,6 +72,14 @@ const nextConfig: NextConfig = {
           {
             key: "Strict-Transport-Security",
             value: "max-age=31536000; includeSubDomains; preload",
+          },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(self), payment=(), usb=()",
+          },
+          {
+            key: "Cross-Origin-Opener-Policy",
+            value: "same-origin-allow-popups",
           },
         ],
       },

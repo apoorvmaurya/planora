@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { createClient } from "@/lib/supabase/server"
+import { groupMemberAddSchema, parseJsonBody } from "@/lib/validations/api"
 
 export async function POST(req: Request, { params }: { params: Promise<{ groupId: string }> }) {
   const { groupId } = await params
@@ -7,8 +8,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ groupId
   const { data: { user }, error: authError } = await supabase.auth.getUser()
   if (authError || !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
 
-  const { user_id, role = 'member' } = await req.json()
-  if (!user_id) return NextResponse.json({ error: "user_id is required" }, { status: 400 })
+  const jsonResult = await parseJsonBody(req)
+  if (!jsonResult.ok) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+
+  const parsed = groupMemberAddSchema.safeParse(jsonResult.data)
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: parsed.error.issues[0]?.message || "Invalid member payload" },
+      { status: 400 }
+    )
+  }
+
+  const { user_id, role } = parsed.data
 
   // Ensure current user is an admin
   const { data: currentMember } = await supabase
@@ -16,7 +29,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ groupId
     .select('role')
     .eq('group_id', groupId)
     .eq('user_id', user.id)
-    .single()
+    .maybeSingle()
 
   if (!currentMember || currentMember.role !== 'admin') {
     return NextResponse.json({ error: "Only admins can add members" }, { status: 403 })
@@ -29,7 +42,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ groupId
     .select()
     .single()
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    console.error("Add member error:", error)
+    return NextResponse.json({ error: "Failed to add member" }, { status: 500 })
+  }
   return NextResponse.json(data)
 }
 
@@ -41,7 +57,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ group
 
   const { searchParams } = new URL(req.url)
   const targetUserId = searchParams.get('userId')
-  
+
   if (!targetUserId) return NextResponse.json({ error: "userId is required" }, { status: 400 })
 
   if (targetUserId !== user.id) {
@@ -51,10 +67,37 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ group
       .select('role')
       .eq('group_id', groupId)
       .eq('user_id', user.id)
-      .single()
+      .maybeSingle()
 
     if (!currentMember || currentMember.role !== 'admin') {
       return NextResponse.json({ error: "Only admins can remove other members" }, { status: 403 })
+    }
+  }
+
+  // Prevent removing the last admin from the group
+  const { data: targetMember } = await supabase
+    .from("group_members")
+    .select('role')
+    .eq('group_id', groupId)
+    .eq('user_id', targetUserId)
+    .maybeSingle()
+
+  if (!targetMember) {
+    return NextResponse.json({ error: "Member not found" }, { status: 404 })
+  }
+
+  if (targetMember.role === 'admin') {
+    const { count: adminCount } = await supabase
+      .from("group_members")
+      .select('*', { count: 'exact', head: true })
+      .eq('group_id', groupId)
+      .eq('role', 'admin')
+
+    if ((adminCount ?? 0) <= 1) {
+      return NextResponse.json(
+        { error: "Cannot remove the last admin from the group" },
+        { status: 400 }
+      )
     }
   }
 
@@ -65,6 +108,9 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ group
     .eq('group_id', groupId)
     .eq('user_id', targetUserId)
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    console.error("Remove member error:", error)
+    return NextResponse.json({ error: "Failed to remove member" }, { status: 500 })
+  }
   return NextResponse.json({ success: true })
 }
